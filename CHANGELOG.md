@@ -27,6 +27,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 ### Network
 
 - **Port mapping:** port mapping (UPnP IGD, NAT-PMP, PCP) is done with libplum, which is now the default method. The old Windows UPnP service method has been removed, along with its two Tweaks options.
+- **libplum update:** libplum is built from its current upstream version, which brings its latest fixes to UPnP, HTTP and PCP handling.
 - **Windows Firewall check:** at startup eMule checks whether Windows Firewall lets other clients reach its TCP and UDP ports, and the log says which rule or network profile allows or blocks each port.
 - **Firewall bar:** if inbound connections are blocked, a bar at the top of the window offers «Allow», which adds the needed rules with administrator rights, or «Ignore». A block rule limited to some remote addresses is left as it is, so those addresses stay blocked.
 - **Turning the check off:** the check can be turned off in Options > Connection ("Check Windows Firewall", on by default). Turned off, eMule does not read the firewall rules and shows no bar; the change takes effect at once.

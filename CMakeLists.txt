@@ -38,11 +38,12 @@ endif()
 # ---------------------------------------------------------------------------
 # Submodule patching
 #
-# No submodule in this repo is ever edited in place. When
-# one of them needs a source change - an upstream bug, an incompatibility
-# with a newer dependency, or a construct the C++ standard we compile at has
-# removed - the fix lives as a .patch file in that submodule's *_build/
-# directory here, and is applied at configure time by the function below.
+# No submodule in this repo is ever edited in place. When one of them needs a
+# source change - an upstream bug, a change upstream has not merged yet, an
+# incompatibility with a newer dependency, or a construct the C++ standard we
+# compile at has removed - the fix lives as a .patch file in that submodule's
+# *_build/ directory here, and is applied at configure time by the function
+# below.
 #
 # eMule itself is the exception for maintenance: the emule submodule points
 # at the v0.72a-maint branch of the avwarez/eMule fork, which is irwir's
@@ -213,6 +214,7 @@ emule_apply_patches(emule emule_build)
 emule_apply_patches(cryptopp cryptopp_build)
 emule_apply_patches(id3lib id3lib_build)
 emule_apply_patches(resizablelib resizablelib_build)
+emule_apply_patches(libplum libplum_build)
 
 # ---------------------------------------------------------------------------
 # mbedtls - vanilla git submodule (mbedtls/, with nested tf-psa-crypto/ and
@@ -293,12 +295,12 @@ target_compile_options(zlibstatic PRIVATE $<$<C_COMPILER_ID:MSVC>:/W3>)
 add_subdirectory(id3lib_build)
 
 # ---------------------------------------------------------------------------
-# libplum - git submodule (libplum/, avwarez/libplum pinned to master-mapping-refresh:
-# upstream master, which already has the UPnP 725/714 fixes, plus the two
-# commits of the still open upstream PR #59 - UPnP mappings are checked with
-# GetSpecificPortMappingEntry every recheck period and made again only when
-# gone, and plum_refresh_mapping() checks one at once), for the port mapping
-# emule_build/89a adds (PCP, NAT-PMP and UPnP-IGD). Has its own CMakeLists.txt.
+# libplum - git submodule (libplum/, paullouisageneau/libplum pinned to a
+# commit of master), for the port mapping emule_build/89a adds (PCP, NAT-PMP
+# and UPnP-IGD). Has its own CMakeLists.txt. libplum_build/89a adds the two
+# commits of the still open upstream PR #59, which 89a needs: UPnP mappings
+# are checked with GetSpecificPortMappingEntry every recheck period and made
+# again only when gone, and plum_refresh_mapping() checks one at once.
 # Two things in it must not reach the rest of this build:
 # - option(BUILD_SHARED_LIBS ... ON) would put ON in the cache, and every
 #   add_library() without STATIC/SHARED added after it would become a DLL.
