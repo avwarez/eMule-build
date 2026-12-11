@@ -1,0 +1,38 @@
+diff --git a/srchybrid/WebServer.cpp b/srchybrid/WebServer.cpp
+index 2eeeb58..e567a07 100644
+--- a/srchybrid/WebServer.cpp
++++ b/srchybrid/WebServer.cpp
+@@ -784,9 +784,12 @@ CString CWebServer::_GetHeader(const ThreadData &Data, LONGLONG lSession)
+ 			, theApp.serverconnect->GetCurrentServer()->GetPort());
+ 
+ 		if (cur_server) {
+-			HTTPConText = cur_server->GetListName();
+-			if (HTTPConText.GetLength() > SHORT_LENGTH)
+-				HTTPConText = HTTPConText.Left(SHORT_LENGTH - 3) + _T("...");
++			// 97za: the name is the one the server gives itself, so it is escaped like the other
++			// texts that come from the network; it is shortened first, not to cut an escape in two
++			CString sName(cur_server->GetListName());
++			if (sName.GetLength() > SHORT_LENGTH)
++				sName = sName.Left(SHORT_LENGTH - 3) + _T("...");
++			HTTPConText = _SpecialChars(sName);
+ 
+ 			if (bAdmin)
+ 				HTTPConText.AppendFormat(
+@@ -1186,7 +1189,7 @@ CString CWebServer::_GetServerList(const ThreadData &Data)
+ 		const CServer &cur_serv = *theApp.serverlist->GetServerAt(sc);
+ 		ServerEntry Entry;
+ 		Entry.sServerName = _SpecialChars(cur_serv.GetListName());
+-		Entry.sServerIP = cur_serv.GetAddress();
++		Entry.sServerIP = _SpecialChars(cur_serv.GetAddress(), true); // 97za: may be a host name from a link; goes into script strings too
+ 		Entry.nServerPort = cur_serv.GetPort();
+ 		Entry.sServerDescription = _SpecialChars(cur_serv.GetDescription());
+ 		Entry.nServerPing = cur_serv.GetPing();
+@@ -1217,7 +1220,7 @@ CString CWebServer::_GetServerList(const ThreadData &Data)
+ 		Entry.nServerFailed = cur_serv.GetFailedCount();
+ 		Entry.nServerSoftLimit = cur_serv.GetSoftFiles();
+ 		Entry.nServerHardLimit = cur_serv.GetHardFiles();
+-		Entry.sServerVersion = cur_serv.GetVersion();
++		Entry.sServerVersion = _SpecialChars(cur_serv.GetVersion()); // 97za: the server gives it
+ 		if (inet_addr((CStringA)Entry.sServerIP) != INADDR_NONE) {
+ 			CString &newip(Entry.sServerFullIP);
+ 			for (int j = 0, iPos = 0; j < 4 && iPos >= 0; ++j) {
