@@ -62,6 +62,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Pages built in one place:** the pages are built in eMule's main thread, which owns the transfer lists and the sessions, instead of in one thread per connection at the same time. A web search no longer waits two seconds for its first results; they show on the next page.
 - **Session IDs:** a session ID is 63 bits from the system's cryptographic random generator instead of a small number derived from the login time.
 - **Server texts:** the name, address and version of a server are escaped in the pages, like the other texts that come from the network.
+- **Transfer page:** the transfers page opens when a part of a download has 13 or more sources. The progress bar of that part was given an end-of-text character instead of its colour, and the page was not built.
 - **Large pages:** a page or file that the connection can take only in part is sent to the end. Over HTTP the connection could be closed halfway, or the rest was never sent and the page hung; over HTTPS a large page could arrive corrupted, and a connection that broke while sending kept a thread busy at full CPU.
 
 ### Stability
