@@ -26,10 +26,10 @@ index 30269cf..394d3e2 100644
  };
 \ No newline at end of file
 diff --git a/srchybrid/WebServer.cpp b/srchybrid/WebServer.cpp
-index 597a4a9..4e14a97 100644
+index 597a4a9..806adb7 100644
 --- a/srchybrid/WebServer.cpp
 +++ b/srchybrid/WebServer.cpp
-@@ -350,6 +350,24 @@ void CWebServer::_ConnectToServer(const CString &sIP, int nPort)
+@@ -350,6 +350,26 @@ void CWebServer::_ConnectToServer(const CString &sIP, int nPort)
  		SendMessage(theApp.emuledlg->m_hWnd, WEB_GUI_INTERACTION, WEBGUIIA_CONNECTTOSERVER, (LPARAM)server);
  }
  
@@ -37,8 +37,10 @@ index 597a4a9..4e14a97 100644
 +// thread changes those lists at any time, and each connection has a thread of its own, so
 +// several pages used to be built at once, while the lists changed under them, with nothing
 +// to keep them apart. The page is now built in the main thread, which the lists belong to,
-+// as the web interface's commands already were; the connection's thread waits for it and
-+// then sends it. Files served as they are still go out from the connection's thread.
++// as the web interface's commands already were. The main thread does no network work for
++// it: what the page sends is queued, and the connection's thread, which waits for the page,
++// sends it afterwards (CWebSocket::OnRequestReceived). Files served as they are still go
++// out from the connection's thread.
 +void CWebServer::ProcessURL(const ThreadData &Data)
 +{
 +	if (theApp.emuledlg != NULL && ::IsWindow(theApp.emuledlg->m_hWnd))
@@ -54,7 +56,7 @@ index 597a4a9..4e14a97 100644
  void CWebServer::_ProcessURL(const ThreadData &Data)
  {
  	if (!theApp.IsRunning())
-@@ -373,8 +391,7 @@ void CWebServer::_ProcessURL(const ThreadData &Data)
+@@ -373,8 +393,7 @@ void CWebServer::_ProcessURL(const ThreadData &Data)
  	try {
  #endif
  		bool bUseGzip = thePrefs.GetWebUseGzip();
@@ -64,7 +66,7 @@ index 597a4a9..4e14a97 100644
  
  		uint32 myip = inet_addr(ipstrA(Data.inadr));
  
-@@ -3714,9 +3731,9 @@ CString CWebServer::_GetSearch(const ThreadData &Data)
+@@ -3714,9 +3733,9 @@ CString CWebServer::_GetSearch(const ThreadData &Data)
  		CString strResponse(_GetPlainResString(IDS_SW_SEARCHINGINFO));
  		try {
  			if (pParams->eType != SearchTypeKademlia) {
@@ -91,15 +93,53 @@ index 543c668..0a23030 100644
  	//all static method names have an underscore prefix
  	static void		_ProcessURL(const ThreadData &Data);
 diff --git a/srchybrid/WebSocket.cpp b/srchybrid/WebSocket.cpp
-index 9ae75a1..38bdba1 100644
+index 9ae75a1..faf99ae 100644
 --- a/srchybrid/WebSocket.cpp
 +++ b/srchybrid/WebSocket.cpp
-@@ -69,7 +69,7 @@ void CWebSocket::OnRequestReceived(const char *pHeader, DWORD dwHeaderLen, const
+@@ -68,8 +68,22 @@ void CWebSocket::OnRequestReceived(const char *pHeader, DWORD dwHeaderLen, const
+ 
  	if (filereq)
  		m_pParent->_ProcessFileReq(Data);
- 	else
+-	else
 -		m_pParent->_ProcessURL(Data);
-+		m_pParent->ProcessURL(Data); // 97y
++	else {
++		// 97y: the page is built in the main thread, and whatever it sends is only queued; it
++		// goes out from here, in the connection's own thread, so that a connection that is slow
++		// or stuck can only hold up itself and never eMule
++		m_bQueueOnly = true;
++		m_pParent->ProcessURL(Data);
++		m_bQueueOnly = false;
++		CChunk *pChunk = m_pHead;
++		m_pHead = m_pTail = NULL;
++		while (pChunk) {
++			SendData(pChunk->m_pToSend, pChunk->m_dwSize);
++			CChunk *pNext = pChunk->m_pNext;
++			delete pChunk;
++			pChunk = pNext;
++		}
++	}
  
  	Disconnect();
  }
+@@ -169,7 +183,8 @@ void CWebSocket::SendData(const void *pData, DWORD dwDataSize)
+ 		// goes to our tails below, for FD_WRITE in WebSocketAcceptedFunc(); after
+ 		// MBEDTLS_ERR_SSL_WANT_*, that rest has to be passed to mbedtls_ssl_write() again
+ 		// exactly as it is, and it is. Any other error ends the connection.
+-		while (!m_pHead && dwDataSize && m_bValid) {
++		// 97y: not while the main thread builds a page: nothing goes to the network from there
++		while (!m_bQueueOnly && !m_pHead && dwDataSize && m_bValid) {
+ 			int nRes;
+ 			if (thePrefs.GetWebUseHttps()) {
+ 				nRes = mbedtls_ssl_write((mbedtls_ssl_context*)m_ssl, (unsigned char*)pData, dwDataSize);
+diff --git a/srchybrid/WebSocket.h b/srchybrid/WebSocket.h
+index 6587094..2c0c9fc 100644
+--- a/srchybrid/WebSocket.h
++++ b/srchybrid/WebSocket.h
+@@ -36,6 +36,7 @@ public:
+ 	bool m_bCanRecv;
+ 	bool m_bCanSend;
+ 	bool m_bValid;
++	bool m_bQueueOnly = false;	// 97y: while the main thread builds a page, what it sends is only queued
+ 
+ 	void OnReceived(const void *pData, DWORD dwSize, const in_addr inad); // must be implemented
+ 	void SendData(const void *pData, DWORD dwDataSize);
