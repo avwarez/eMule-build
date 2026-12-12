@@ -122,7 +122,7 @@ jobs:
         # built - see the Language DLLs block in emule_build/CMakeLists.txt.
         run: cmake --build build --config ${{ matrix.configuration }} --target languages
 
-      - name: Upload build output (emule.exe + language DLLs)
+      - name: Upload build output (emule.exe + language DLLs + emule.pdb)
         uses: actions/upload-artifact@v4
         with:
           name: emule-${{ matrix.platform }}-${{ matrix.configuration }}
@@ -130,8 +130,12 @@ jobs:
           # is the artifact's common root: the artifact contains emule.exe at
           # its top and a lang/ subfolder of <locale>.dll - the exact shape the
           # release job drops into the staging folder.
+          # emule.pdb is the build's symbols, to turn addresses taken from a
+          # running eMule into function names; the release job below does not
+          # copy it into the zips.
           path: |
             build/emule_build/${{ matrix.configuration }}/emule.exe
+            build/emule_build/${{ matrix.configuration }}/emule.pdb
             build/emule_build/${{ matrix.configuration }}/lang
           if-no-files-found: error
           # These are just short-lived build-verification artifacts (require

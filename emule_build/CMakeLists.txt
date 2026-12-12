@@ -157,6 +157,12 @@ target_compile_options(emule PRIVATE
     $<$<CXX_COMPILER_ID:MSVC>:/Oi>                                    # IntrinsicFunctions (both configs)
     $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/Gy>           # FunctionLevelLinking
     $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/Oy>           # OmitFramePointers
+    # Debug information in Release too (/Zi, with /DEBUG at link time below), so
+    # that addresses taken from a running eMule can be turned into function names
+    # with the build's emule.pdb. It does not change the generated code; /FS lets
+    # parallel compiles write the same .pdb.
+    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/Zi>
+    $<$<AND:$<CXX_COMPILER_ID:MSVC>,$<CONFIG:Release>>:/FS>
 )
 # ASSUMPTION: the vcxproj's Release <ClCompile> block does not set <Optimization>
 # explicitly. CMake's default CMAKE_CXX_FLAGS_RELEASE already includes /O2 /DNDEBUG,
@@ -212,6 +218,7 @@ target_link_options(emule PRIVATE
     "/MANIFESTINPUT:${EMULE_SRC_DIR}/res/emule${EMULE_PLATFORM_DIR}.manifest"
     $<$<CONFIG:Release>:/OPT:REF>                                     # OptimizeReferences=true (Release only; Debug's explicit "false" is CMake's default anyway)
     $<$<CONFIG:Release>:/OPT:ICF>                                     # EnableCOMDATFolding=true (Release only)
+    $<$<CONFIG:Release>:/DEBUG>                                       # emule.pdb next to emule.exe; /OPT:REF and /OPT:ICF above stay explicit, since /DEBUG alone would turn them off
     /SUBSYSTEM:WINDOWS,10.00
     # Control Flow Guard (the compile side is in the top-level CMakeLists.txt),
     # which does not go with incremental linking, CMake's default in Debug
