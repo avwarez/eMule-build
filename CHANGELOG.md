@@ -10,7 +10,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 
 ### Downloads
 
-- **Write failures:** a download whose data cannot be written is paused instead of set to error, and the data already received stays in memory. A full or failing disk pauses every download on it; downloads on other disks go on.
+- **Write failures:** a download whose data cannot be written is paused instead of set to error, and the data already received stays in memory. A full or failing disk pauses every download on it; downloads on other disks go on. With the disk space check on, a full disk is handled as in 0.72a: the downloads wait for free space and resume on their own.
 - **Resuming:** a download paused by a write failure starts writing again when it is resumed by hand, beginning with the data that could not be written before.
 - **Periodic flush:** the periodic flush of download data to disk runs in the background, so a slow disk no longer freezes the window.
 - **Completion:** when a download completes, the final hash check starts only after all of its data has reached the disk.
@@ -72,6 +72,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Kad callback:** sending a message, asking for the shared files or connecting to a friend no longer closes eMule when the other client is a LowID found through Kad that is no longer a source of ours. The connection now fails instead, as for any LowID that cannot be reached.
 - **Compressed blocks:** compressed blocks from sources are unpacked within the size of their block; data that does not fit is refused earlier.
 - **Names in the log:** a server name or a download name that contains a percent sign is written to the log as it is.
+- **Client credits:** a record of `clients.met` whose key is longer than 80 bytes is left out when the file is read, instead of being copied past the end of its buffer.
 - **Kad searches:** a Kad search that fails while starting is removed cleanly.
 - **Ignored errors:** errors that were silently ignored are now written to the debug log.
 - **ARM64 safety:** on ARM64, values shared between threads and data read from network packets at odd addresses are handled safely.
