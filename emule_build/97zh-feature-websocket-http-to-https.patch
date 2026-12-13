@@ -1,0 +1,112 @@
+diff --git a/srchybrid/WebSocket.cpp b/srchybrid/WebSocket.cpp
+index b97ad76..9a7bc2a 100644
+--- a/srchybrid/WebSocket.cpp
++++ b/srchybrid/WebSocket.cpp
+@@ -54,14 +54,96 @@ static int WebSend(SOCKET hSocket, const void *pData, DWORD dwSize)
+ 	return nRes ? SOCKET_ERROR : (int)dwSent;
+ }
+ 
+-// the TLS layer's sends, through WebSend(); its receives stay mbedtls_net_recv()
+-static int WebNetSend(void *ctx, const unsigned char *buf, size_t len)
++// the TLS layer's sends, through WebSend(); its receives stay mbedtls_net_recv(). noexcept, as
++// it is called from C (97zh)
++static int WebNetSend(void *ctx, const unsigned char *buf, size_t len) noexcept
+ {
+ 	const SOCKET hSocket = (SOCKET)(UINT_PTR)(unsigned)static_cast<mbedtls_net_context*>(ctx)->fd;
+ 	const int nRes = WebSend(hSocket, buf, (DWORD)len);
+ 	return nRes > 0 ? nRes : MBEDTLS_ERR_NET_SEND_FAILED;
+ }
+ 
++// 97zh: with HTTPS on, a browser that comes with http:// sends its request in clear text, where
++// a TLS handshake (whose first byte is 0x16) is expected, and got nothing back. Its first byte is
++// looked at without taking it: a letter is such a request, which is read and answered with a
++// redirect to the same address over https://. Returns true when the connection is to be closed
++// here; false to go on with the handshake, as before, when the first byte does not come within
++// a few seconds or is not a letter.
++static bool RedirectToHttps(SOCKET hSocket, HANDLE hEvent)
++{
++	static const ULONGLONG REDIRECT_WAIT = 5000;
++	const ULONGLONG ullStart = ::GetTickCount64();
++	CStringA sReq;
++	for (bool bPeek = true;;) {
++		char pBuf[0x400];
++		const int nRes = recv(hSocket, pBuf, bPeek ? 1 : (int)sizeof pBuf, bPeek ? MSG_PEEK : 0);
++		if (nRes > 0) {
++			if (bPeek) {
++				if (!((pBuf[0] >= 'A' && pBuf[0] <= 'Z') || (pBuf[0] >= 'a' && pBuf[0] <= 'z'))) {
++					VERIFY(::SetEvent(hEvent)); // what woke us here is still for the handshake
++					return false;
++				}
++				bPeek = false;
++				continue;
++			}
++			sReq.Append(pBuf, nRes);
++			if (sReq.Find("\r\n\r\n") >= 0)
++				break;
++			if (sReq.GetLength() > 0x2000)
++				return true;
++			continue;
++		}
++		if (nRes == 0 || WSAGetLastError() != WSAEWOULDBLOCK)
++			return !bPeek;
++		const ULONGLONG ullElapsed = ::GetTickCount64() - ullStart;
++		HANDLE pWait[] = {hEvent, s_hTerminate};
++		if (ullElapsed >= REDIRECT_WAIT
++			|| ::WaitForMultipleObjects(DWORD(_countof(pWait)), pWait, FALSE, (DWORD)(REDIRECT_WAIT - ullElapsed)) != WAIT_OBJECT_0)
++		{
++			if (bPeek)
++				VERIFY(::SetEvent(hEvent));
++			return !bPeek;
++		}
++	}
++
++	// "GET /path HTTP/1.1" and "Host: name:port"; anything that is not plain printable text,
++	// or not the shape of a host, is left out
++	CStringA sPath("/");
++	int iPos = sReq.Find(' ');
++	if (iPos > 0) {
++		const int iEnd = sReq.Find(' ', iPos + 1);
++		if (iEnd > iPos + 1) {
++			const CStringA sTarget(sReq.Mid(iPos + 1, iEnd - iPos - 1));
++			if (sTarget[0] == '/' && sTarget.SpanIncluding("!#$%&'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz~") == sTarget)
++				sPath = sTarget;
++		}
++	}
++	CStringA sHost;
++	CStringA sLower(sReq);
++	sLower.MakeLower();
++	iPos = sLower.Find("\r\nhost:");
++	if (iPos >= 0) {
++		iPos += 7;
++		const int iEnd = sReq.Find("\r\n", iPos);
++		sHost = sReq.Mid(iPos, iEnd - iPos).Trim();
++		if (sHost.SpanIncluding("-.0123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZ[]abcdefghijklmnopqrstuvwxyz") != sHost)
++			sHost.Empty();
++	}
++	if (sHost.IsEmpty()) {
++		SOCKADDR_IN sa;
++		int iLen = sizeof sa;
++		if (getsockname(hSocket, (SOCKADDR*)&sa, &iLen) || sa.sin_family != AF_INET)
++			return true;
++		sHost.Format("%s:%u", inet_ntoa(sa.sin_addr), (unsigned)ntohs(sa.sin_port));
++	}
++
++	CStringA sReply;
++	sReply.Format("HTTP/1.1 302 Found\r\nLocation: https://%s%s\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
++		, (LPCSTR)sHost, (LPCSTR)sPath);
++	WebSend(hSocket, (LPCSTR)sReply, (DWORD)sReply.GetLength());
++	return true;
++}
++
+ mbedtls_ssl_config conf;
+ mbedtls_x509_crt srvcert;
+ mbedtls_pk_context pkey;
+@@ -368,6 +450,8 @@ UINT AFX_CDECL WebSocketAcceptedFunc(LPVOID pD)
+ 				if (ret)
+ 					goto thread_exit;
+ 				mbedtls_ssl_set_bio(&ssl, &netCtx, WebNetSend, mbedtls_net_recv, NULL);
++				if (RedirectToHttps(hSocket, hEvent))
++					goto thread_exit;
+ 				while ((ret = mbedtls_ssl_handshake(&ssl)) != 0)
+ 					if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
+ 						DebugLogWarning(_T("Web Interface handshake failed: %s"), (LPCTSTR)SSLerror(ret));
