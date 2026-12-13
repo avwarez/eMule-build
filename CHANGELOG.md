@@ -65,6 +65,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Transfer page:** the transfers page opens when a part of a download has 13 or more sources. The progress bar of that part was given an end-of-text character instead of its colour, and the page was not built.
 - **Large pages:** a page or file that the connection can take only in part is sent to the end. Over HTTP the connection could be closed halfway, or the rest was never sent and the page hung; over HTTPS a large page could arrive corrupted, and a connection that broke while sending kept a thread busy at full CPU.
 - **Pages cut short under Wine:** the web interface sends with overlapped sockets, like eMule's other connections, and each send takes all its data or fails. Under Wine, a page larger than what the connection could take at once stopped partway and the thread of that connection stayed blocked until eMule was closed; on ARM64, with the socket alone made overlapped, the end of such a send closed eMule. A send that has not ended after a minute closes its connection.
+- **From http:// to https://:** with HTTPS on, a browser that opens the web interface with http:// is sent to the same address over https://. It used to get no answer.
 
 ### Stability
 
