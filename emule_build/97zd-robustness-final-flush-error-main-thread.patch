@@ -1,0 +1,23 @@
+diff --git a/srchybrid/PartFile.cpp b/srchybrid/PartFile.cpp
+index 683e657..40b3e19 100644
+--- a/srchybrid/PartFile.cpp
++++ b/srchybrid/PartFile.cpp
+@@ -3016,7 +3016,8 @@ void CPartFile::PerformFileCompleteEnd(DWORD dwResult)
+ 				m_pCollection = NULL;
+ 			}
+ 		}
+-	}
++	} else if (status == PS_ERROR)
++		SetStatus(PS_ERROR); // 97zd: updates the GUI for an error set by the completion's thread
+ 
+ 	theApp.downloadqueue->StartNextFileIfPrefs(GetCategory());
+ }
+@@ -4365,7 +4366,7 @@ bool CPartFile::FlushBeforeFinalHash()
+ 		, (LPCTSTR)GetFileName(), dwError);
+ 	m_dwFinalFlushError = dwError;
+ 	m_paused = m_stopped = true;
+-	SetStatus(PS_ERROR);
++	_SetStatus(PS_ERROR); // 97zd: not SetStatus(), which updates the GUI: this is not the main thread, see PerformFileCompleteEnd()
+ 	m_bCompletionError = true;
+ 	SetFileOp(PFOP_NONE);
+ 	if (!theApp.IsClosing())
