@@ -1,0 +1,31 @@
+diff --git a/srchybrid/ClientCredits.cpp b/srchybrid/ClientCredits.cpp
+index 8ea1a2f..1321c03 100644
+--- a/srchybrid/ClientCredits.cpp
++++ b/srchybrid/ClientCredits.cpp
+@@ -206,11 +206,14 @@ void CClientCreditsList::LoadList()
+ 
+ 		const time_t tExpired = time(NULL) - DAY2S(150); // today - 150 days
+ 		uint32 cDeleted = 0;
++		uint32 cInvalid = 0;
+ 		for (uint32 i = count; i > 0; --i) {
+ 			CreditStruct newcstruct = {};
+ 			file.Read(&newcstruct, (version == CREDITFILE_VERSION_29) ? sizeof(CreditStruct_29a) : sizeof(CreditStruct));
+ 
+-			if (newcstruct.tLastSeen < (uint32)tExpired)
++			if (newcstruct.nKeySize > MAXPUBKEYSIZE) // 97ze: the key is copied into buffers of MAXPUBKEYSIZE bytes
++				++cInvalid;
++			else if (newcstruct.tLastSeen < (uint32)tExpired)
+ 				++cDeleted;
+ 			else {
+ 				CClientCredits *newcredits = new CClientCredits(newcstruct);
+@@ -219,6 +222,10 @@ void CClientCreditsList::LoadList()
+ 		}
+ 		file.Close();
+ 
++		if (cInvalid > 0) {
++			LogWarning(_T("%s: %u records with a key longer than %u bytes were left out"), CLIENTS_MET_FILENAME, cInvalid, (unsigned)MAXPUBKEYSIZE);
++			count -= cInvalid;
++		}
+ 		if (cDeleted > 0)
+ 			AddLogLine(false, GetResString(IDS_CREDITFILELOADED) + GetResString(IDS_CREDITSEXPIRED), count - cDeleted, cDeleted);
+ 		else
