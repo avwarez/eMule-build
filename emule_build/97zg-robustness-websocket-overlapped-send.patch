@@ -1,0 +1,78 @@
+diff --git a/srchybrid/WebSocket.cpp b/srchybrid/WebSocket.cpp
+index 5e713d3..b97ad76 100644
+--- a/srchybrid/WebSocket.cpp
++++ b/srchybrid/WebSocket.cpp
+@@ -22,6 +22,46 @@ static char THIS_FILE[] = __FILE__;
+ static HANDLE s_hTerminate = NULL;
+ static CWinThread *s_pSocketThread = NULL;
+ 
++// 97zg: every send of the web interface is an overlapped WSASend() waited on in the connection's
++// own thread. Under Wine a plain send() that the socket takes only in part hands the rest to a
++// queue of its own: on a socket that is not overlapped that rest never went out (97zf), and on
++// ARM64 the end of it is written at a misaligned address, which ends the process. An overlapped
++// send is carried out as a whole by the system, there as on Windows, so a send either takes all
++// the data or fails. One that has not ended after a minute, or when the web interface stops,
++// is cancelled and its connection treated as broken.
++static int WebSend(SOCKET hSocket, const void *pData, DWORD dwSize)
++{
++	WSAOVERLAPPED ov = {};
++	ov.hEvent = ::CreateEvent(NULL, TRUE, FALSE, NULL);
++	if (!ov.hEvent)
++		return SOCKET_ERROR;
++	WSABUF buf;
++	buf.len = dwSize;
++	buf.buf = (char*)pData;
++	DWORD dwSent = 0;
++	int nRes = ::WSASend(hSocket, &buf, 1, &dwSent, 0, &ov, NULL);
++	if (nRes == SOCKET_ERROR && ::WSAGetLastError() == WSA_IO_PENDING) {
++		HANDLE pWait[] = {ov.hEvent, s_hTerminate};
++		if (::WaitForMultipleObjects(DWORD(_countof(pWait)), pWait, FALSE, 60000) != WAIT_OBJECT_0)
++			::CancelIoEx((HANDLE)hSocket, &ov);
++		// waited for in any case: the operation uses ov and the data until it ends
++		DWORD dwFlags = 0;
++		nRes = ::WSAGetOverlappedResult(hSocket, &ov, &dwSent, TRUE, &dwFlags) ? 0 : SOCKET_ERROR;
++	}
++	const int nErr = ::WSAGetLastError();
++	VERIFY(::CloseHandle(ov.hEvent));
++	::WSASetLastError(nErr); // the caller tells WSAEWOULDBLOCK from the other errors
++	return nRes ? SOCKET_ERROR : (int)dwSent;
++}
++
++// the TLS layer's sends, through WebSend(); its receives stay mbedtls_net_recv()
++static int WebNetSend(void *ctx, const unsigned char *buf, size_t len)
++{
++	const SOCKET hSocket = (SOCKET)(UINT_PTR)(unsigned)static_cast<mbedtls_net_context*>(ctx)->fd;
++	const int nRes = WebSend(hSocket, buf, (DWORD)len);
++	return nRes > 0 ? nRes : MBEDTLS_ERR_NET_SEND_FAILED;
++}
++
+ mbedtls_ssl_config conf;
+ mbedtls_x509_crt srvcert;
+ mbedtls_pk_context pkey;
+@@ -191,7 +231,7 @@ void CWebSocket::SendData(const void *pData, DWORD dwDataSize)
+ 				if (nRes == MBEDTLS_ERR_SSL_WANT_READ || nRes == MBEDTLS_ERR_SSL_WANT_WRITE)
+ 					break;
+ 			} else {
+-				nRes = send(m_hSocket, (char*)pData, dwDataSize, 0);
++				nRes = WebSend(m_hSocket, pData, dwDataSize);
+ 				if (nRes == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)
+ 					break;
+ 			}
+@@ -327,7 +367,7 @@ UINT AFX_CDECL WebSocketAcceptedFunc(LPVOID pD)
+ 				int ret = mbedtls_ssl_setup(&ssl, &conf);
+ 				if (ret)
+ 					goto thread_exit;
+-				mbedtls_ssl_set_bio(&ssl, &netCtx, mbedtls_net_send, mbedtls_net_recv, NULL);
++				mbedtls_ssl_set_bio(&ssl, &netCtx, WebNetSend, mbedtls_net_recv, NULL);
+ 				while ((ret = mbedtls_ssl_handshake(&ssl)) != 0)
+ 					if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
+ 						DebugLogWarning(_T("Web Interface handshake failed: %s"), (LPCTSTR)SSLerror(ret));
+@@ -382,7 +422,7 @@ UINT AFX_CDECL WebSocketAcceptedFunc(LPVOID pD)
+ 										if (nRes == MBEDTLS_ERR_SSL_WANT_READ || nRes == MBEDTLS_ERR_SSL_WANT_WRITE)
+ 											break;
+ 									} else {
+-										nRes = send(hSocket, stWebSocket.m_pHead->m_pToSend, stWebSocket.m_pHead->m_dwSize, 0);
++										nRes = WebSend(hSocket, stWebSocket.m_pHead->m_pToSend, stWebSocket.m_pHead->m_dwSize);
+ 										if (nRes == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)
+ 											break;
+ 									}
