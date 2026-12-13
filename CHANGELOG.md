@@ -10,7 +10,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 
 ### Downloads
 
-- **Write failures:** a download whose data cannot be written is paused instead of set to error, and the data already received stays in memory. A full or failing disk pauses every download on it; downloads on other disks go on. With the disk space check on, a full disk is handled as in 0.72a: the downloads wait for free space and resume on their own.
+- **Write failures:** a download whose data cannot be written is paused instead of set to error, and the data already received stays in memory. A full or failing disk pauses every download on it; downloads on other disks go on. With the disk space check on, a full disk is handled as in 0.72a: the downloads are paused for lack of space, and they resume on their own once there is room again only if the minimum free space is 0; otherwise they are resumed by hand.
 - **Resuming:** a download paused by a write failure starts writing again when it is resumed by hand, beginning with the data that could not be written before.
 - **Periodic flush:** the periodic flush of download data to disk runs in the background, so a slow disk no longer freezes the window.
 - **Completion:** when a download completes, the final hash check starts only after all of its data has reached the disk.
@@ -64,6 +64,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Server texts:** the name, address and version of a server are escaped in the pages, like the other texts that come from the network.
 - **Transfer page:** the transfers page opens when a part of a download has 13 or more sources. The progress bar of that part was given an end-of-text character instead of its colour, and the page was not built.
 - **Large pages:** a page or file that the connection can take only in part is sent to the end. Over HTTP the connection could be closed halfway, or the rest was never sent and the page hung; over HTTPS a large page could arrive corrupted, and a connection that broke while sending kept a thread busy at full CPU.
+- **Pages cut short under Wine:** the web interface's connections are overlapped sockets, like eMule's other connections. Under Wine, a page larger than what the connection could take at once stopped partway, and the thread of that connection stayed blocked until eMule was closed.
 
 ### Stability
 

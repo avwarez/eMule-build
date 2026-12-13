@@ -1,0 +1,17 @@
+diff --git a/srchybrid/WebSocket.cpp b/srchybrid/WebSocket.cpp
+index faf99ae..5e713d3 100644
+--- a/srchybrid/WebSocket.cpp
++++ b/srchybrid/WebSocket.cpp
+@@ -444,7 +444,11 @@ UINT AFX_CDECL WebSocketListeningFunc(LPVOID pThis)
+ 
+ 	srand((unsigned)time(NULL));
+ 
+-	SOCKET hSocket = WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, 0);
++	// 97zf: overlapped, as socket() makes them, and so are the connections accepted on it. Wine
++	// queues what a send could not take at once and, on a socket that is not overlapped, makes the
++	// send wait for that rest, which it holds back while the send itself is still open: a page
++	// larger than the send buffer stopped there for good, with its connection's thread.
++	SOCKET hSocket = WSASocket(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED);
+ 	if (INVALID_SOCKET != hSocket) {
+ 		SOCKADDR_IN stAddr;
+ 		stAddr.sin_family = AF_INET;
