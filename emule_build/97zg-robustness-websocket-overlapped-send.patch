@@ -1,8 +1,8 @@
 diff --git a/srchybrid/WebSocket.cpp b/srchybrid/WebSocket.cpp
-index 5e713d3..b97ad76 100644
+index 5e713d3..99a070b 100644
 --- a/srchybrid/WebSocket.cpp
 +++ b/srchybrid/WebSocket.cpp
-@@ -22,6 +22,46 @@ static char THIS_FILE[] = __FILE__;
+@@ -22,6 +22,47 @@ static char THIS_FILE[] = __FILE__;
  static HANDLE s_hTerminate = NULL;
  static CWinThread *s_pSocketThread = NULL;
  
@@ -11,8 +11,9 @@ index 5e713d3..b97ad76 100644
 +// queue of its own: on a socket that is not overlapped that rest never went out (97zf), and on
 +// ARM64 the end of it is written at a misaligned address, which ends the process. An overlapped
 +// send is carried out as a whole by the system, there as on Windows, so a send either takes all
-+// the data or fails. One that has not ended after a minute, or when the web interface stops,
-+// is cancelled and its connection treated as broken.
++// it was given or fails. One that has not ended after a minute, or when the web interface stops,
++// is cancelled and its connection treated as broken. At most 64 KB go at a time and the callers
++// send the rest, so the minute is for each piece and not for a whole page.
 +static int WebSend(SOCKET hSocket, const void *pData, DWORD dwSize)
 +{
 +	WSAOVERLAPPED ov = {};
@@ -20,7 +21,7 @@ index 5e713d3..b97ad76 100644
 +	if (!ov.hEvent)
 +		return SOCKET_ERROR;
 +	WSABUF buf;
-+	buf.len = dwSize;
++	buf.len = min(dwSize, (DWORD)0x10000);
 +	buf.buf = (char*)pData;
 +	DWORD dwSent = 0;
 +	int nRes = ::WSASend(hSocket, &buf, 1, &dwSent, 0, &ov, NULL);
@@ -49,7 +50,7 @@ index 5e713d3..b97ad76 100644
  mbedtls_ssl_config conf;
  mbedtls_x509_crt srvcert;
  mbedtls_pk_context pkey;
-@@ -191,7 +231,7 @@ void CWebSocket::SendData(const void *pData, DWORD dwDataSize)
+@@ -191,7 +232,7 @@ void CWebSocket::SendData(const void *pData, DWORD dwDataSize)
  				if (nRes == MBEDTLS_ERR_SSL_WANT_READ || nRes == MBEDTLS_ERR_SSL_WANT_WRITE)
  					break;
  			} else {
@@ -58,7 +59,7 @@ index 5e713d3..b97ad76 100644
  				if (nRes == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)
  					break;
  			}
-@@ -327,7 +367,7 @@ UINT AFX_CDECL WebSocketAcceptedFunc(LPVOID pD)
+@@ -327,7 +368,7 @@ UINT AFX_CDECL WebSocketAcceptedFunc(LPVOID pD)
  				int ret = mbedtls_ssl_setup(&ssl, &conf);
  				if (ret)
  					goto thread_exit;
@@ -67,7 +68,7 @@ index 5e713d3..b97ad76 100644
  				while ((ret = mbedtls_ssl_handshake(&ssl)) != 0)
  					if (ret != MBEDTLS_ERR_SSL_WANT_READ && ret != MBEDTLS_ERR_SSL_WANT_WRITE) {
  						DebugLogWarning(_T("Web Interface handshake failed: %s"), (LPCTSTR)SSLerror(ret));
-@@ -382,7 +422,7 @@ UINT AFX_CDECL WebSocketAcceptedFunc(LPVOID pD)
+@@ -382,7 +423,7 @@ UINT AFX_CDECL WebSocketAcceptedFunc(LPVOID pD)
  										if (nRes == MBEDTLS_ERR_SSL_WANT_READ || nRes == MBEDTLS_ERR_SSL_WANT_WRITE)
  											break;
  									} else {
