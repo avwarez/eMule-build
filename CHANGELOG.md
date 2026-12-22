@@ -26,7 +26,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 
 ### Network
 
-- **Port mapping:** port mapping (UPnP IGD, NAT-PMP, PCP) is done with libplum, which is now the default method. The old Windows UPnP service method has been removed, along with its two Tweaks options.
+- **Port mapping:** port mapping (UPnP IGD, NAT-PMP, PCP) is done with libplum, which is now the default method. The old Windows UPnP service method has been removed, along with its two Tweaks options. With `BindAddr` set in `preferences.ini`, the ports are mapped to that address, through the router of its network.
 - **libplum update:** libplum is built from its current upstream version, which brings its latest fixes to UPnP, HTTP and PCP handling.
 - **Windows Firewall check:** at startup eMule checks whether Windows Firewall lets other clients reach its TCP and UDP ports, and the log says which rule or network profile allows or blocks each port.
 - **Firewall bar:** if inbound connections are blocked, a bar at the top of the window offers «Allow», which adds the needed rules with administrator rights, or «Ignore». A block rule limited to some remote addresses is left as it is, so those addresses stay blocked.
@@ -39,7 +39,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 
 - **Downloads between two LowIDs:** two LowID clients logged in to the same eD2K server can now transfer files to each other; in 0.72a a LowID could not reach another LowID at all. They open a direct UDP path through their NATs (hole punching).
 - **Transport:** the eD2K connection runs unchanged over that path, on the client UDP port that Kad uses, carried by KCP as it would be by TCP. Speed limits, queues and obfuscation work as over TCP.
-- **NAT discovery:** at startup eMule checks its NAT with public STUN servers, using the natd library, right after UPnP and before connecting to the server and Kad. It takes a few seconds, at most a minute.
+- **NAT discovery:** at startup eMule checks its NAT with public STUN servers, using the natd library, right after UPnP and before connecting to the server and Kad. It takes a few seconds, at most a minute. With `BindAddr` set, the probes go out from that address.
 - **Startup wait:** until the check is over the Connect buttons are disabled, and the automatic connection starts when it ends. The status bar says so while it lasts: eMule's own notice while UPnP sets up the ports, then «Checking the NAT, please wait...», and at the end «Connecting» or, without the automatic connection, «eMule ready». The server login then announces whether other LowIDs can punch through to this client.
 - **Log:** the log gives the public address found and whether downloads between LowIDs can use hole punching. With verbose logging on, it also gives the kind of NAT and each step of a punch.
 - **Turning it off:** a user with forwarded ports can turn it off at the bottom of Options > Connection ("Use NAT traversal between LowIDs", on by default). From the next start there is no check and no wait.
