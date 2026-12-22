@@ -1,0 +1,325 @@
+diff --git a/include/plum/plum.h b/include/plum/plum.h
+index 8936986..103d5d7 100644
+--- a/include/plum/plum.h
++++ b/include/plum/plum.h
+@@ -68,6 +68,8 @@ typedef struct {
+ 	int mapping_timeout;  // msecs, 0 means use default (10000)
+ 	int recheck_period;   // msecs, 0 means use default (300000)
+ 	plum_protocol_t protocol; // PLUM_PROTOCOL_ANY means try all
++	const char *bind_address; // local IPv4 address to map ports to and to reach the gateway from,
++	                          // NULL or "0.0.0.0" means the one of the default interface
+ } plum_config_t;
+ 
+ PLUM_EXPORT int plum_init(const plum_config_t *config);
+diff --git a/src/net.c b/src/net.c
+index ad1151d..460feba 100644
+--- a/src/net.c
++++ b/src/net.c
+@@ -30,7 +30,74 @@
+ # endif
+ #endif
+ 
++static char bind_address[ADDR_MAX_NUMERICHOST_LEN]; // empty means unset
++static addr_record_t bind_record;
++
++int net_set_bind_address(const char *address) {
++	*bind_address = '\0';
++	if (!address || *address == '\0')
++		return 0;
++
++	addr_record_t record;
++	if (addr_set(AF_INET, address, 0, &record) < 0)
++		return -1;
++
++	if (addr_is_any((const struct sockaddr *)&record.addr))
++		return 0;
++
++	if (addr_is_local((const struct sockaddr *)&record.addr)) {
++		PLUM_LOG_WARN("Not an address a port can be mapped to: %s", address);
++		return -1;
++	}
++
++	bind_record = record;
++	snprintf(bind_address, sizeof(bind_address), "%s", address);
++	return 0;
++}
++
++const char *net_get_bind_address(void) { return *bind_address != '\0' ? bind_address : NULL; }
++
++// Index of the interface which has the bind address, 0 if there is none
++static unsigned int get_bind_interface_index(void) {
++	unsigned int index = 0;
++#if defined(_WIN32)
++	MIB_UNICASTIPADDRESS_TABLE *table;
++	if (GetUnicastIpAddressTable(AF_INET, &table) != NO_ERROR) {
++		PLUM_LOG_WARN("GetUnicastIpAddressTable failed");
++		return 0;
++	}
++
++	const struct sockaddr_in *sin = (const struct sockaddr_in *)&bind_record.addr;
++	for (ULONG n = 0; n < table->NumEntries && index == 0; ++n) {
++		const MIB_UNICASTIPADDRESS_ROW *row = table->Table + n;
++		if (row->Address.Ipv4.sin_addr.s_addr == sin->sin_addr.s_addr)
++			index = row->InterfaceIndex;
++	}
++	FreeMibTable(table);
++
++#elif !defined(NO_IFADDRS)
++	struct ifaddrs *ifas;
++	if (getifaddrs(&ifas)) {
++		PLUM_LOG_WARN("getifaddrs failed, errno=%d", sockerrno);
++		return 0;
++	}
++
++	for (const struct ifaddrs *ifa = ifas; ifa && index == 0; ifa = ifa->ifa_next)
++		if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET &&
++		    addr_is_equal(ifa->ifa_addr, (const struct sockaddr *)&bind_record.addr, false))
++			index = if_nametoindex(ifa->ifa_name);
++
++	freeifaddrs(ifas);
++#endif
++	return index;
++}
++
+ int net_get_default_interface(int family, addr_record_t *record) {
++	if (family == AF_INET && net_get_bind_address()) {
++		*record = bind_record;
++		return 0;
++	}
++
+ 	const char *host = NULL;
+ 	switch (family) {
+ 	case AF_INET:
+@@ -84,6 +151,15 @@ error:
+ }
+ 
+ int net_get_default_gateway(int family, addr_record_t *record) {
++	unsigned int bind_index = 0; // 0 means any
++	if (family == AF_INET && net_get_bind_address()) {
++		bind_index = get_bind_interface_index();
++		if (bind_index == 0) {
++			PLUM_LOG_WARN("No interface has the address %s", net_get_bind_address());
++			return -1;
++		}
++	}
++
+ #if defined(_WIN32)
+ 	MIB_IPFORWARD_TABLE2 *table;
+ 	if (GetIpForwardTable2(family, &table) != NO_ERROR) {
+@@ -93,14 +169,17 @@ int net_get_default_gateway(int family, addr_record_t *record) {
+ 
+ 	for (ULONG n = 0; n < table->NumEntries; ++n) {
+ 		MIB_IPFORWARD_ROW2 *row = table->Table + n;
+-		if (row->DestinationPrefix.PrefixLength == 0) {
++		if (row->DestinationPrefix.PrefixLength == 0 &&
++		    (bind_index == 0 || row->InterfaceIndex == bind_index)) {
+ 			SOCKADDR_INET *nextHop = &row->NextHop;
+ 			switch (nextHop->si_family) {
+ 			case AF_INET:
+ 				addr_set_binary(AF_INET, &nextHop->Ipv4.sin_addr, 0, record);
++				FreeMibTable(table);
+ 				return 0;
+ 			case AF_INET6:
+ 				addr_set_binary(AF_INET6, &nextHop->Ipv6.sin6_addr, 0, record);
++				FreeMibTable(table);
+ 				return 0;
+ 			default:
+ 				PLUM_LOG_WARN("GetIpForwardTable2 returned unexpected address family");
+@@ -192,15 +271,22 @@ int net_get_default_gateway(int family, addr_record_t *record) {
+ 			rtm = (struct rtmsg *)NLMSG_DATA(nlmsg);
+ 			if ((rtm->rtm_table == RT_TABLE_MAIN || rtm->rtm_table == RT_TABLE_COMPAT) && rtm->rtm_dst_len == 0) {
+ 				struct rtattr *rta;
++				const void *gateway = NULL;
++				int index = 0;
+ 				int payload_len = RTM_PAYLOAD(nlmsg);
+ 				for (rta = (struct rtattr *)RTM_RTA(rtm); RTA_OK(rta, payload_len);
+ 				     rta = RTA_NEXT(rta, payload_len)) {
+ 
+-					if (rta->rta_type == RTA_GATEWAY) {
+-						addr_set_binary(family, RTA_DATA(rta), 0, record);
+-						closesocket(sock);
+-						return 0;
+-					}
++					if (rta->rta_type == RTA_GATEWAY)
++						gateway = RTA_DATA(rta);
++					else if (rta->rta_type == RTA_OIF)
++						memcpy(&index, RTA_DATA(rta), sizeof(index));
++				}
++
++				if (gateway && (bind_index == 0 || (unsigned int)index == bind_index)) {
++					addr_set_binary(family, gateway, 0, record);
++					closesocket(sock);
++					return 0;
+ 				}
+ 			}
+ 		}
+@@ -255,6 +341,9 @@ error:
+ 			continue;
+ 		}
+ 
++		if (bind_index != 0 && rtm->rtm_index != bind_index)
++			continue;
++
+ 		struct sockaddr *sa = (struct sockaddr *)(rtm + 1);
+ 		struct sockaddr *sa_dst = NULL;
+ 		struct sockaddr *sa_gateway = NULL;
+@@ -299,6 +388,7 @@ error:
+ 	return ret;
+ 
+ #else
++	(void)bind_index;
+ 	PLUM_LOG_WARN("Getting the default gateway is not implemented on this platform, falling back "
+ 	              "to a wild guess");
+ 
+diff --git a/src/net.h b/src/net.h
+index 7b788f3..208d00a 100644
+--- a/src/net.h
++++ b/src/net.h
+@@ -12,6 +12,12 @@
+ #include "addr.h"
+ #include "socket.h"
+ 
++// The local IPv4 address to use instead of the one of the default interface, NULL or "0.0.0.0" to
++// unset. Not thread-safe: to be set while no client is running.
++int net_set_bind_address(const char *address);
++const char *net_get_bind_address(void); // NULL if unset
++
++// Both follow the bind address if one is set
+ int net_get_default_interface(int family, addr_record_t *record);
+ int net_get_default_gateway(int family, addr_record_t *record);
+ 
+diff --git a/src/pcp.c b/src/pcp.c
+index 7d04e5f..b1b4e70 100644
+--- a/src/pcp.c
++++ b/src/pcp.c
+@@ -39,6 +39,7 @@ int pcp_init(protocol_state_t *state) {
+ 	memset(&udp_config, 0, sizeof(udp_config));
+ 	udp_config.family = AF_INET;
+ 	udp_config.port = 0;
++	udp_config.bind_address = net_get_bind_address();
+ 	impl->sock = udp_create_socket(&udp_config);
+ 	if (impl->sock == INVALID_SOCKET) {
+ 		PLUM_LOG_ERROR("UDP socket creation failed");
+@@ -50,6 +51,7 @@ int pcp_init(protocol_state_t *state) {
+ 	mcast_udp_config.family = AF_INET;
+ 	mcast_udp_config.port = PCP_CLIENT_PORT;
+ 	mcast_udp_config.multicast_group = "224.0.0.1";
++	mcast_udp_config.multicast_interface = net_get_bind_address();
+ 	mcast_udp_config.enable_reuseaddr = true;
+ 	impl->mcast_sock = udp_create_socket(&mcast_udp_config);
+ 	if (impl->mcast_sock == INVALID_SOCKET) {
+diff --git a/src/plum.c b/src/plum.c
+index 8b7bf3f..d8d83f9 100644
+--- a/src/plum.c
++++ b/src/plum.c
+@@ -43,6 +43,11 @@ PLUM_EXPORT int plum_init(const plum_config_t *config) {
+ 	client->mapping_timeout  = config->mapping_timeout  > 0 ? config->mapping_timeout  : CLIENT_MAX_MAPPING_TIMEOUT;
+ 	client->recheck_period   = config->recheck_period   > 0 ? config->recheck_period   : CLIENT_RECHECK_PERIOD;
+ 
++	if (net_set_bind_address(config->bind_address) < 0) {
++		plum_cleanup();
++		return PLUM_ERR_INVALID;
++	}
++
+ 	return PLUM_ERR_SUCCESS;
+ }
+ 
+@@ -53,6 +58,8 @@ PLUM_EXPORT int plum_cleanup() {
+ 	client_destroy(client);
+ 	client = NULL;
+ 
++	net_set_bind_address(NULL);
++
+ 	dummytls_cleanup();
+ 
+ 	plum_log_cleanup();
+diff --git a/src/tcp.c b/src/tcp.c
+index fee2287..5229d35 100644
+--- a/src/tcp.c
++++ b/src/tcp.c
+@@ -8,6 +8,7 @@
+ 
+ #include "tcp.h"
+ #include "log.h"
++#include "net.h"
+ #include "timestamp.h"
+ 
+ #include <assert.h>
+@@ -41,6 +42,15 @@ socket_t tcp_connect_socket(const addr_record_t *remote_addr, timestamp_t end_ti
+ 	}
+ #endif
+ 
++	if (family == AF_INET && net_get_bind_address()) {
++		addr_record_t local;
++		if (net_get_default_interface(AF_INET, &local) < 0 ||
++		    bind(sock, (const struct sockaddr *)&local.addr, local.len)) {
++			PLUM_LOG_ERROR("TCP socket binding failed, errno=%d", sockerrno);
++			goto error;
++		}
++	}
++
+ 	// Initiate connection
+ 	int ret =
+ 	    connect(sock, (const struct sockaddr *)&remote_addr->addr, (socklen_t)remote_addr->len);
+diff --git a/src/udp.c b/src/udp.c
+index 0dc2fe2..dcfe997 100644
+--- a/src/udp.c
++++ b/src/udp.c
+@@ -101,6 +101,21 @@ socket_t udp_create_socket(const udp_socket_config_t *config) {
+ #endif
+ 	}
+ 
++	struct in_addr multicast_interface;
++	memset(&multicast_interface, 0, sizeof(multicast_interface));
++	if (config->multicast_interface) {
++		if (inet_pton(AF_INET, config->multicast_interface, &multicast_interface) != 1) {
++			PLUM_LOG_ERROR("Invalid multicast interface");
++			goto error;
++		}
++
++		if (setsockopt(sock, IPPROTO_IP, IP_MULTICAST_IF, (const char *)&multicast_interface,
++		               sizeof(multicast_interface))) {
++			PLUM_LOG_ERROR("Setting multicast interface failed, errno=%d", sockerrno);
++			goto error;
++		}
++	}
++
+ 	if (config->multicast_group) {
+ 		struct ip_mreq mreq;
+ 		memset(&mreq, 0, sizeof(mreq));
+@@ -109,7 +124,9 @@ socket_t udp_create_socket(const udp_socket_config_t *config) {
+ 			goto error;
+ 		}
+ 
+-		if(ai->ai_addr->sa_family == AF_INET)
++		if (config->multicast_interface)
++			mreq.imr_interface = multicast_interface;
++		else if(ai->ai_addr->sa_family == AF_INET)
+ 			mreq.imr_interface.s_addr = ((const struct sockaddr_in *)ai->ai_addr)->sin_addr.s_addr;
+ 		else
+ 			mreq.imr_interface.s_addr = htonl(INADDR_ANY);
+diff --git a/src/udp.h b/src/udp.h
+index dc611d8..887ca20 100644
+--- a/src/udp.h
++++ b/src/udp.h
+@@ -20,6 +20,7 @@ typedef struct udp_socket_config {
+ 	uint16_t port;            // 0 means any
+ 	const char *bind_address; // NULL means any
+ 	const char *multicast_group;
++	const char *multicast_interface; // address of the interface for multicast, NULL means default
+ 	bool enable_broadcast;
+ 	bool enable_reuseaddr;
+ 	bool enable_dontfrag;
+diff --git a/src/upnp.c b/src/upnp.c
+index 5802780..afc15b3 100644
+--- a/src/upnp.c
++++ b/src/upnp.c
+@@ -47,6 +47,8 @@ int upnp_init(protocol_state_t *state) {
+ 	udp_config.family = AF_INET;
+ 	udp_config.port = 0; // Binding explicitly to the SSDP port prevents udp_sendto_self from working on Windows
+ 	udp_config.enable_broadcast = true;
++	udp_config.bind_address = net_get_bind_address();
++	udp_config.multicast_interface = net_get_bind_address();
+ 	impl->sock = udp_create_socket(&udp_config);
+ 	if (impl->sock == INVALID_SOCKET) {
+ 		PLUM_LOG_ERROR("UDP socket creation failed");
