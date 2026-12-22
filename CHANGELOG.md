@@ -3,7 +3,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 ### Uploads
 
 - **Disk read errors:** a disk read that fails or never completes stops only the upload it was for; the other uploads go on. In 0.72a a single failed read stopped every upload until eMule was restarted.
-- **Troubled files:** a shared file whose reads fail or take 20 seconds or more is set to Very low upload priority until the user changes it. The log names the file, the range and the error.
+- **Troubled files:** a shared file whose reads fail or take 20 seconds or more is set to Very low upload priority until the user changes it. The time the PC spends asleep during a read does not count. The log names the file, the range and the error.
 - **Cancelled reads:** when an upload ends while one of its reads is still pending, the file is not marked as faulty and its priority is not lowered.
 - **Slot handover:** a client that eMule told to stand down is not given an upload slot again while that same connection is still open.
 - **Complete sources:** the count of complete sources for a shared file now includes the first part of the file.
