@@ -30,6 +30,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Read-only token for every job; the release job asks for the write access it
+# needs to create the GitHub Release.
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: windows-latest
