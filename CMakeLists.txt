@@ -297,8 +297,8 @@ add_subdirectory(id3lib_build)
 # ---------------------------------------------------------------------------
 # libplum - git submodule (libplum/, paullouisageneau/libplum pinned to a
 # commit of master), for the port mapping emule_build/89a adds (PCP, NAT-PMP
-# and UPnP-IGD). Has its own CMakeLists.txt. libplum_build/89a adds the two
-# commits of the still open upstream PR #59, which 89a needs: UPnP mappings
+# and UPnP-IGD). Has its own CMakeLists.txt. libplum_build/89a adds what
+# emule_build/89a needs and upstream does not have: UPnP mappings
 # are refreshed every recheck period, or at half the lease if that comes
 # first, and plum_refresh_mapping() refreshes one at once.
 # libplum_build/89aa adds plum_config_t.bind_address, for eMule's BindAddr.

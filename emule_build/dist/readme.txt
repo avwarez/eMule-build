@@ -292,7 +292,7 @@ within our distribution. You need the following libs:
 
 *) libplum 0.6.0 and later upstream fixes, with changes for eMule
         https://github.com/paullouisageneau/libplum
-        https://github.com/avwarez/libplum/tree/master-mapping-refresh
+        https://github.com/avwarez/eMule-build/tree/v0.72a/libplum_build
 
 *) ResizableLib 1.5.3
         https://github.com/ppescher/resizablelib
