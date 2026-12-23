@@ -3,14 +3,14 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 ### Uploads
 
 - **Disk read errors:** a disk read that fails or never completes stops only the upload it was for; the other uploads go on. In 0.72a a single failed read stopped every upload until eMule was restarted.
-- **Troubled files:** a shared file whose reads fail or take 20 seconds or more is set to Very low upload priority until the user changes it. The log names the file, the range and the error.
+- **Troubled files:** a shared file whose reads fail or take 20 seconds or more is set to Very low upload priority until the user changes it. The time the PC spends asleep during a read does not count. The log names the file, the range and the error.
 - **Cancelled reads:** when an upload ends while one of its reads is still pending, the file is not marked as faulty and its priority is not lowered.
 - **Slot handover:** a client that eMule told to stand down is not given an upload slot again while that same connection is still open.
 - **Complete sources:** the count of complete sources for a shared file now includes the first part of the file.
 
 ### Downloads
 
-- **Write failures:** a download whose data cannot be written is paused instead of set to error, and the data already received stays in memory. A full or failing disk pauses every download on it; downloads on other disks go on.
+- **Write failures:** a download whose data cannot be written is paused instead of set to error, and the data already received stays in memory. A full or failing disk pauses every download on it; downloads on other disks go on. With the disk space check on, a full disk is handled as in 0.72a: the downloads are paused for lack of space, and they resume on their own once there is room again only if the minimum free space is 0; otherwise they are resumed by hand.
 - **Resuming:** a download paused by a write failure starts writing again when it is resumed by hand, beginning with the data that could not be written before.
 - **Periodic flush:** the periodic flush of download data to disk runs in the background, so a slow disk no longer freezes the window.
 - **Completion:** when a download completes, the final hash check starts only after all of its data has reached the disk.
@@ -26,7 +26,8 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 
 ### Network
 
-- **Port mapping:** port mapping (UPnP IGD, NAT-PMP, PCP) is done with libplum, which is now the default method. The old Windows UPnP service method has been removed, along with its two Tweaks options.
+- **Port mapping:** port mapping (UPnP IGD, NAT-PMP, PCP) is done with libplum, which is now the default method. The old Windows UPnP service method has been removed, along with its two Tweaks options. With `BindAddr` set in `preferences.ini`, the ports are mapped to that address, through the router of its network.
+- **libplum update:** libplum is built from its current upstream version, which brings its latest fixes to UPnP, HTTP and PCP handling.
 - **Windows Firewall check:** at startup eMule checks whether Windows Firewall lets other clients reach its TCP and UDP ports, and the log says which rule or network profile allows or blocks each port.
 - **Firewall bar:** if inbound connections are blocked, a bar at the top of the window offers «Allow», which adds the needed rules with administrator rights, or «Ignore». A block rule limited to some remote addresses is left as it is, so those addresses stay blocked.
 - **Turning the check off:** the check can be turned off in Options > Connection ("Check Windows Firewall", on by default). Turned off, eMule does not read the firewall rules and shows no bar; the change takes effect at once.
@@ -38,7 +39,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 
 - **Downloads between two LowIDs:** two LowID clients logged in to the same eD2K server can now transfer files to each other; in 0.72a a LowID could not reach another LowID at all. They open a direct UDP path through their NATs (hole punching).
 - **Transport:** the eD2K connection runs unchanged over that path, on the client UDP port that Kad uses, carried by KCP as it would be by TCP. Speed limits, queues and obfuscation work as over TCP.
-- **NAT discovery:** at startup eMule checks its NAT with public STUN servers, using the natd library, right after UPnP and before connecting to the server and Kad. It takes a few seconds, at most a minute.
+- **NAT discovery:** at startup eMule checks its NAT with public STUN servers, using the natd library, right after UPnP and before connecting to the server and Kad. It takes a few seconds, at most a minute. With `BindAddr` set, the probes go out from that address.
 - **Startup wait:** until the check is over the Connect buttons are disabled, and the automatic connection starts when it ends. The status bar says so while it lasts: eMule's own notice while UPnP sets up the ports, then «Checking the NAT, please wait...», and at the end «Connecting» or, without the automatic connection, «eMule ready». The server login then announces whether other LowIDs can punch through to this client.
 - **Log:** the log gives the public address found and whether downloads between LowIDs can use hole punching. With verbose logging on, it also gives the kind of NAT and each step of a punch.
 - **Turning it off:** a user with forwarded ports can turn it off at the bottom of Options > Connection ("Use NAT traversal between LowIDs", on by default). From the next start there is no check and no wait.
@@ -58,7 +59,13 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Certificate files:** the HTTPS certificate and key can be in any folder. A folder whose name has characters outside the system code page kept HTTPS from starting.
 - **Column changes:** a column change with an out-of-range index is ignored instead of writing outside the settings.
 - **Search results:** file names in the search results are escaped, so a name with HTML characters can no longer alter the page.
+- **Pages built in one place:** the pages are built in eMule's main thread, which owns the transfer lists and the sessions, instead of in one thread per connection at the same time. Each connection still sends its page from its own thread, so a slow or stuck connection holds up only itself. A web search no longer waits two seconds for its first results; they show on the next page.
+- **Session IDs:** a session ID is 63 bits from the system's cryptographic random generator instead of a small number derived from the login time.
+- **Server texts:** the name, address and version of a server are escaped in the pages, like the other texts that come from the network.
+- **Transfer page:** the transfers page opens when a part of a download has 13 or more sources. The progress bar of that part was given an end-of-text character instead of its colour, and the page was not built.
 - **Large pages:** a page or file that the connection can take only in part is sent to the end. Over HTTP the connection could be closed halfway, or the rest was never sent and the page hung; over HTTPS a large page could arrive corrupted, and a connection that broke while sending kept a thread busy at full CPU.
+- **Pages cut short under Wine:** the web interface sends with overlapped sockets, like eMule's other connections, and each send takes all its data or fails. Under Wine, a page larger than what the connection could take at once stopped partway and the thread of that connection stayed blocked until eMule was closed; on ARM64, with the socket alone made overlapped, the end of such a send closed eMule. A page goes out in pieces of at most 64 KB, and one that has not gone after a minute closes its connection.
+- **From http:// to https://:** with HTTPS on, a browser that opens the web interface with http:// is sent to the same address over https://. It used to get no answer.
 
 ### Stability
 
@@ -66,6 +73,8 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Long uptime:** the Windows millisecond counter that eMule's timers use goes back to 0 every 49.7 days of Windows uptime, and fast startup does not reset it. Around that point the connections could all be dropped at once, and a timer could stop until eMule was restarted. The timers now work across it.
 - **Kad callback:** sending a message, asking for the shared files or connecting to a friend no longer closes eMule when the other client is a LowID found through Kad that is no longer a source of ours. The connection now fails instead, as for any LowID that cannot be reached.
 - **Compressed blocks:** compressed blocks from sources are unpacked within the size of their block; data that does not fit is refused earlier.
+- **Names in the log:** a server name or a download name that contains a percent sign is written to the log as it is.
+- **Client credits:** a record of `clients.met` whose key is longer than 80 bytes is left out when the file is read, instead of being copied past the end of its buffer.
 - **Kad searches:** a Kad search that fails while starting is removed cleanly.
 - **Ignored errors:** errors that were silently ignored are now written to the debug log.
 - **ARM64 safety:** on ARM64, values shared between threads and data read from network packets at odd addresses are handled safely.
@@ -88,4 +97,5 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Toolchain:** built with C++23, Mbed TLS 4 and the current Windows SDK. Native ARM64 build.
 - **Exploit protection:** eMule and the libraries in it are built with Control Flow Guard, and on x64 and Win32 eMule is marked compatible with the CET shadow stack.
 - **Warnings:** a large set of compiler warnings fixed: format strings, uninitialized variables, pointer-width casts and others.
+- **Debug symbols:** each build also produces `emule.pdb`, kept with the build output and not shipped in the release zip, so that an address from a running eMule can be traced to its function.
 - **Third-party licenses:** the licenses of the libraries built into eMule (Crypto++, id3lib, KCP, libplum, Mbed TLS, ResizableLib, zlib) are in the `licenses` folder.
