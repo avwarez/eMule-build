@@ -1,5 +1,5 @@
 diff --git a/srchybrid/Preferences.cpp b/srchybrid/Preferences.cpp
-index acf1a98..b843ed7 100644
+index dbc1a29..a66e9c6 100644
 --- a/srchybrid/Preferences.cpp
 +++ b/srchybrid/Preferences.cpp
 @@ -463,7 +463,6 @@ uint8	CPreferences::m_byCryptTCPPaddingLength;
@@ -10,7 +10,7 @@ index acf1a98..b843ed7 100644
  int		CPreferences::m_nLastWorkingImpl;
  
  bool	CPreferences::m_bEnableSearchResultFilter;
-@@ -2386,8 +2385,7 @@ void CPreferences::LoadPreferences()
+@@ -2379,8 +2378,7 @@ void CPreferences::LoadPreferences()
  	//
  	m_bEnableUPnP = ini.GetBool(_T("EnableUPnP"), false, _T("UPnP"));
  	m_bCloseUPnPOnExit = ini.GetBool(_T("CloseUPnPOnExit"), true);
@@ -41,10 +41,10 @@ index 003ee2c..fae426c 100644
  	static void		SetLastWorkingUPnPImpl(int val)		{ m_nLastWorkingImpl = val; }
  
 diff --git a/srchybrid/UPnPImpl.h b/srchybrid/UPnPImpl.h
-index 16cec42..8f2cbb3 100644
+index bf802f4..28523b1 100644
 --- a/srchybrid/UPnPImpl.h
 +++ b/srchybrid/UPnPImpl.h
-@@ -27,7 +27,7 @@ enum TRISTATE
+@@ -28,7 +28,7 @@ enum TRISTATE
  enum UPNP_IMPLEMENTATION
  {
  	UPNP_IMPL_WINDOWSERVICE = 0,
@@ -55,10 +55,10 @@ index 16cec42..8f2cbb3 100644
  
 diff --git a/srchybrid/UPnPImplLibPlum.cpp b/srchybrid/UPnPImplLibPlum.cpp
 new file mode 100644
-index 0000000..9eb16a7
+index 0000000..44f3a41
 --- /dev/null
 +++ b/srchybrid/UPnPImplLibPlum.cpp
-@@ -0,0 +1,393 @@
+@@ -0,0 +1,395 @@
 +//this file is part of eMule
 +//Copyright (C)2002-2026 Merkur ( strEmail.Format("%s@%s", "devteam", "emule-project.net") / https://www.emule-project.net )
 +//
@@ -77,6 +77,7 @@ index 0000000..9eb16a7
 +//Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
 +#include "StdAfx.h"
 +#include "UPnPImplLibPlum.h"
++#include "Preferences.h"
 +#include "Log.h"
 +
 +#ifdef _DEBUG
@@ -151,6 +152,7 @@ index 0000000..9eb16a7
 +		config.log_callback = LogCallback;
 +		config.discover_timeout = PLUM_DISCOVER_TIMEOUT;
 +		config.mapping_timeout = PLUM_MAPPING_TIMEOUT;
++		config.bind_address = thePrefs.GetBindAddrA();	// NULL without one
 +		int nResult = plum_init(&config);
 +		if (nResult != PLUM_ERR_SUCCESS) {
 +			DebugLogError(_T("libplum: initialisation failed (%d)"), nResult);
@@ -258,8 +260,8 @@ index 0000000..9eb16a7
 +		if (bNewWeb)
 +			CreateMapping(MAP_WEB);
 +
-+		// libplum checks the mappings with the gateway every 5 minutes; this checks them now, and
-+		// makes again those a restarted gateway lost, without removing any that is still in place
++		// libplum refreshes the mappings by itself, with UPnP every 5 minutes; this refreshes them
++		// now, and makes again those a restarted gateway lost, without removing any first
 +		for (int i = 0; i < nCount; ++i)
 +			plum_refresh_mapping(aIds[i]);
 +	}
@@ -480,9 +482,9 @@ index 0000000..6d2fc14
 +#include "libplum\include\plum\plum.h"
 +
 +// Port mapping through libplum, which tries PCP, then NAT-PMP, then UPnP-IGD by itself.
-+// Its own thread keeps the mappings alive once made - renewing the leases, checking them with
-+// the gateway every 5 minutes, and making again those a gateway restart or an address change
-+// lost - until DeletePorts() destroys them. CheckAndRefresh() has them checked at once.
++// Its own thread keeps the mappings alive once made - renewing the leases, with UPnP
++// every 5 minutes, and making again those a gateway restart or an address change
++// lost - until DeletePorts() destroys them. CheckAndRefresh() has them refreshed at once.
 +// The result of a discovery is in when every port has either been mapped or has failed.
 +class CUPnPImplLibPlum : public CUPnPImpl
 +{

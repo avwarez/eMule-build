@@ -21,8 +21,8 @@
 	branch = v0.72a-maint
 [submodule "libplum"]
 	path = libplum
-	url = https://github.com/avwarez/libplum.git
-	branch = master-mapping-refresh
+	url = https://github.com/paullouisageneau/libplum.git
+	branch = master
 [submodule "natd"]
 	path = natd
 	url = https://github.com/avwarez/natd.git
