@@ -260,8 +260,8 @@ index 0000000..44f3a41
 +		if (bNewWeb)
 +			CreateMapping(MAP_WEB);
 +
-+		// libplum checks the mappings with the gateway every 5 minutes; this checks them now, and
-+		// makes again those a restarted gateway lost, without removing any that is still in place
++		// libplum refreshes the mappings by itself, with UPnP every 5 minutes; this refreshes them
++		// now, and makes again those a restarted gateway lost, without removing any first
 +		for (int i = 0; i < nCount; ++i)
 +			plum_refresh_mapping(aIds[i]);
 +	}
@@ -482,9 +482,9 @@ index 0000000..6d2fc14
 +#include "libplum\include\plum\plum.h"
 +
 +// Port mapping through libplum, which tries PCP, then NAT-PMP, then UPnP-IGD by itself.
-+// Its own thread keeps the mappings alive once made - renewing the leases, checking them with
-+// the gateway every 5 minutes, and making again those a gateway restart or an address change
-+// lost - until DeletePorts() destroys them. CheckAndRefresh() has them checked at once.
++// Its own thread keeps the mappings alive once made - renewing the leases, with UPnP
++// every 5 minutes, and making again those a gateway restart or an address change
++// lost - until DeletePorts() destroys them. CheckAndRefresh() has them refreshed at once.
 +// The result of a discovery is in when every port has either been mapped or has failed.
 +class CUPnPImplLibPlum : public CUPnPImpl
 +{

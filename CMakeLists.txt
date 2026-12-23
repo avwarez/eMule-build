@@ -299,8 +299,8 @@ add_subdirectory(id3lib_build)
 # commit of master), for the port mapping emule_build/89a adds (PCP, NAT-PMP
 # and UPnP-IGD). Has its own CMakeLists.txt. libplum_build/89a adds the two
 # commits of the still open upstream PR #59, which 89a needs: UPnP mappings
-# are checked with GetSpecificPortMappingEntry every recheck period and made
-# again only when gone, and plum_refresh_mapping() checks one at once.
+# are refreshed every recheck period, or at half the lease if that comes
+# first, and plum_refresh_mapping() refreshes one at once.
 # libplum_build/89aa adds plum_config_t.bind_address, for eMule's BindAddr.
 # Two things in it must not reach the rest of this build:
 # - option(BUILD_SHARED_LIBS ... ON) would put ON in the cache, and every
