@@ -1,0 +1,118 @@
+diff --git a/README.md b/README.md
+index 9b8acb5..0f726d5 100644
+--- a/README.md
++++ b/README.md
+@@ -57,6 +57,11 @@ mapping.user_ptr = NULL;
+ int id = plum_create_mapping(&mapping, mapping_callback);
+ ```
+ 
++### Refresh a mapping immediately
++```c
++plum_refresh_mapping(id);
++```
++
+ ### Destroy a mapping
+ ```c
+ plum_destroy_mapping(id);
+diff --git a/include/plum/plum.h b/include/plum/plum.h
+index e9fae70..7b6dfdd 100644
+--- a/include/plum/plum.h
++++ b/include/plum/plum.h
+@@ -113,6 +113,9 @@ PLUM_EXPORT int plum_create_mapping(const plum_mapping_t *mapping,
+                                     plum_mapping_callback_t callback);
+ PLUM_EXPORT int plum_query_mapping(int id, plum_state_t *state, plum_mapping_t *mapping);
+ PLUM_EXPORT int plum_destroy_mapping(int id);
++// Refresh the mapping now instead of at the next scheduled refresh, without removing it first.
++// The callback is called only if the state or the external address changes.
++PLUM_EXPORT int plum_refresh_mapping(int id);
+ 
+ PLUM_EXPORT int plum_get_local_address(char *buffer, size_t size);
+ 
+diff --git a/src/client.c b/src/client.c
+index 81d7ed4..932964e 100644
+--- a/src/client.c
++++ b/src/client.c
+@@ -243,6 +243,26 @@ int client_remove_mapping(client_t *client, int i) {
+ 	return 0;
+ }
+ 
++int client_refresh_mapping(client_t *client, int i) {
++	mutex_lock(&client->mappings_mutex);
++
++	if (i >= client->mappings_size || client->mappings[i].state == PLUM_STATE_DESTROYED ||
++	    client->mappings[i].state == PLUM_STATE_DESTROYING) {
++		mutex_unlock(&client->mappings_mutex);
++		return -1;
++	}
++
++	client_mapping_t *cm = client->mappings + i;
++	cm->refresh_timestamp = 0; // due now
++
++	PLUM_LOG_INFO("Refreshing mapping %d for internal port %hu", i, cm->internal_port);
++
++	mutex_unlock(&client->mappings_mutex);
++
++	client_interrupt(client, false);
++	return 0;
++}
++
+ static void trigger_mapping_callback(const client_mapping_t *cm, int i) {
+ 	plum_mapping_t mapping;
+ 	export_mapping(cm, &mapping);
+diff --git a/src/client.h b/src/client.h
+index e2dd599..bddc0bb 100644
+--- a/src/client.h
++++ b/src/client.h
+@@ -55,6 +55,7 @@ int client_add_mapping(client_t *client, const plum_mapping_t *mapping,
+                        plum_mapping_callback_t callback);
+ int client_get_mapping(client_t *client, int i, plum_state_t *state, plum_mapping_t *mapping);
+ int client_remove_mapping(client_t *client, int i);
++int client_refresh_mapping(client_t *client, int i);
+ void client_run(client_t *client);
+ int client_run_protocol(client_t *client, const protocol_t *protocol,
+                         protocol_state_t *protocol_state, timediff_t duration);
+diff --git a/src/plum.c b/src/plum.c
+index d84042d..8b7bf3f 100644
+--- a/src/plum.c
++++ b/src/plum.c
+@@ -105,6 +105,19 @@ PLUM_EXPORT int plum_destroy_mapping(int id) {
+ 	return PLUM_ERR_SUCCESS;
+ }
+ 
++PLUM_EXPORT int plum_refresh_mapping(int id) {
++	if (!client)
++		return PLUM_ERR_FAILED;
++
++	if (id < 0)
++		return PLUM_ERR_INVALID;
++
++	if (client_refresh_mapping(client, id) < 0)
++		return PLUM_ERR_NOT_AVAIL;
++
++	return PLUM_ERR_SUCCESS;
++}
++
+ PLUM_EXPORT int plum_get_local_address(char *buffer, size_t size) {
+ 	addr_record_t record;
+ 	if(net_get_default_interface(AF_INET, &record) < 0)
+diff --git a/src/upnp.c b/src/upnp.c
+index 4ce2603..543e73a 100644
+--- a/src/upnp.c
++++ b/src/upnp.c
+@@ -154,11 +154,11 @@ int upnp_map(protocol_state_t *state, const client_mapping_t *mapping,
+ 			PLUM_LOG_DEBUG("Success mapping with UPnP");
+ 			output->state = PROTOCOL_MAP_STATE_SUCCESS;
+ 			output->mapping_protocol = PLUM_MAPPING_PROTOCOL_UPNP;
+-			if (lifetime > 0)
+-				output->refresh_timestamp =
+-				    current_timestamp() + (lifetime / 2) * 1000; // halfway expiry time
+-			else // permanent, nothing to renew
+-				output->refresh_timestamp = current_timestamp() + state->recheck_period;
++			// Refresh every recheck period, as the gateway may lose the mapping if it restarts
++			timediff_t refresh_delay = state->recheck_period;
++			if (lifetime > 0 && refresh_delay > (lifetime / 2) * 1000)
++				refresh_delay = (lifetime / 2) * 1000; // halfway expiry time
++			output->refresh_timestamp = current_timestamp() + refresh_delay;
+ 			addr_set(AF_INET, impl->external_addr_str, external_port, &output->external_addr);
+ 			return PROTOCOL_ERR_SUCCESS;
+ 
