@@ -1,0 +1,13 @@
+diff --git a/srchybrid/WebServer.cpp b/srchybrid/WebServer.cpp
+index 5dd65d1..62d2a5e 100644
+--- a/srchybrid/WebServer.cpp
++++ b/srchybrid/WebServer.cpp
+@@ -232,7 +232,7 @@ bool CWebServer::ReloadTemplates()
+ 		if (thePrefs.GetWSIsEnabled() || m_bServerWorking) {
+ 			CString buffer;
+ 			buffer.Format(GetResString(IDS_WS_ERR_LOADTEMPLATE), (LPCTSTR)sFile);
+-			AddLogLine(true, buffer);
++			AddLogLine(true, _T("%s"), (LPCTSTR)buffer);
+ 			AfxMessageBox(buffer, MB_OK);
+ 			StopServer();
+ 		}
