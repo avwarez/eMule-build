@@ -67,6 +67,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Large pages:** a page or file that the connection can take only in part is sent to the end. Over HTTP the connection could be closed halfway, or the rest was never sent and the page hung; over HTTPS a large page could arrive corrupted, and a connection that broke while sending kept a thread busy at full CPU.
 - **Pages cut short under Wine:** the web interface sends with overlapped sockets, like eMule's other connections, and each send takes all its data or fails. Under Wine, a page larger than what the connection could take at once stopped partway and the thread of that connection stayed blocked until eMule was closed; on ARM64, with the socket alone made overlapped, the end of such a send closed eMule. A page goes out in pieces of at most 64 KB, and one that has not gone after a minute closes its connection.
 - **From http:// to https://:** with HTTPS on, a browser that opens the web interface with http:// is sent to the same address over https://. It used to get no answer.
+- **Stalled HTTPS connections:** a connection that stops partway through the HTTPS handshake no longer keeps a processor core busy; it is closed after 30 seconds. After an HTTPS read error the connection is closed at once instead of staying open until the browser closes it. Failed logins are counted against the address they came from; before, that address was read from freed memory.
 
 ### Stability
 
