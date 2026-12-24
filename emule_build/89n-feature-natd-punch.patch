@@ -1388,8 +1388,8 @@ index 0000000..c86b6d2
 +	m_pImpl->sessions.clear();
 +}
 +
-+// natd's and STUN's formats, and the paths' first byte, which no other protocol of eMule uses:
-+// all the rest of the client UDP traffic (Kad, eD2K) goes on at once, without the lock
++// natd's and STUN's formats, and the paths' first byte: all the rest of the client UDP traffic
++// (Kad, eD2K) goes on at once, without the lock
 +bool CNatTraversal::OnDatagram(const BYTE *pData, int nLen, uint32 dwIP, uint16 nPort)
 +{
 +	if (!m_bEnabled)
