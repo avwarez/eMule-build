@@ -34,6 +34,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Send after close:** a network send that completes after its connection has already closed no longer writes into freed memory. This was a cause of random crashes.
 - **Short UDP packets:** a UDP packet from a server too short to hold an opcode is no longer read past its end.
 - **IP filter through the buddy:** a firewalled client no longer answers a request that its Kad buddy forwards from a filtered address or a banned client. Before, it replied and updated that client's place in the upload queue.
+- **UDP requests from clients not in the queue:** a client that asks for its place in the upload queue over UDP is now matched by its address as well when its port is not the expected one. Before, the only client waiting in the queue could be mistaken for the sender, and with two or more waiting the log wrongly reported several clients with the same IP.
 
 ### NAT traversal (beta)
 
