@@ -75,7 +75,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Long uptime:** the Windows millisecond counter that eMule's timers use goes back to 0 every 49.7 days of Windows uptime, and fast startup does not reset it. Around that point the connections could all be dropped at once, and a timer could stop until eMule was restarted. The timers now work across it.
 - **Kad callback:** sending a message, asking for the shared files or connecting to a friend no longer closes eMule when the other client is a LowID found through Kad that is no longer a source of ours. The connection now fails instead, as for any LowID that cannot be reached.
 - **Compressed blocks:** compressed blocks from sources are unpacked within the size of their block; data that does not fit is refused earlier.
-- **Names in the log:** a server name or a download name that contains a percent sign is written to the log as it is.
+- **Names in the log:** a server name, a download name or the path of the web interface template that contains a percent sign is written to the log as it is.
 - **Client credits:** a record of `clients.met` whose key is longer than 80 bytes is left out when the file is read, instead of being copied past the end of its buffer.
 - **Kad searches:** a Kad search that fails while starting is removed cleanly.
 - **Ignored errors:** errors that were silently ignored are now written to the debug log.
