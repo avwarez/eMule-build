@@ -1,0 +1,15 @@
+diff --git a/srchybrid/UploadQueue.cpp b/srchybrid/UploadQueue.cpp
+index febf50e..a01a81c 100644
+--- a/srchybrid/UploadQueue.cpp
++++ b/srchybrid/UploadQueue.cpp
+@@ -491,7 +491,9 @@ CUpDownClient* CUploadQueue::GetWaitingClientByIP_UDP(uint32 dwIP, uint16 nUDPPo
+ 		CUpDownClient *cur_client = waitinglist.GetNext(pos);
+ 		if (dwIP == cur_client->GetIP() && nUDPPort == cur_client->GetUDPPort())
+ 			return cur_client;
+-		if (bIgnorePortOnUniqueIP) {
++		// 97zl: count only the clients with this IP; without the check every waiting client was a match, so a lone
++		// one was taken for any sender, and two or more were reported as sharing the IP
++		if (bIgnorePortOnUniqueIP && dwIP == cur_client->GetIP()) {
+ 			pMatchingIPClient = cur_client;
+ 			++cMatches;
+ 		}
