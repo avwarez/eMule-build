@@ -1,0 +1,65 @@
+diff --git a/srchybrid/KnownFile.cpp b/srchybrid/KnownFile.cpp
+index ea2b6b8..d4088b8 100644
+--- a/srchybrid/KnownFile.cpp
++++ b/srchybrid/KnownFile.cpp
+@@ -785,6 +785,7 @@ bool CKnownFile::LoadTagsFromFile(CFileDataIO &file)
+ 
+ 	if (IsPowerShareOn())
+ 		AddDebugLogLine(false, _T("PowerShare: on for \"%s\" (known.met)"), (LPCTSTR)GetFileName());
++	m_bPowerShareHeldByPriority = IsPowerShareOn() && !IsPartFile() && IsPowerShareHeldByPriority(); // 97zu
+ 	return true;
+ }
+ 
+@@ -1229,6 +1230,7 @@ void CKnownFile::UpdateAutoUpPriority()
+ 			SetUpPriority(newPri);
+ 			theApp.emuledlg->sharedfileswnd->sharedfilesctrl.UpdateFile(this);
+ 		}
++		LogPowerShareHeldByPriority(); // 97zu: a low priority may have become an automatic one
+ 	}
+ }
+ 
+@@ -1240,9 +1242,16 @@ void CKnownFile::SetUpPriority(uint8 iNewUpPriority, bool bSave)
+ 	if (IsPartFile() && bSave)
+ 		static_cast<CPartFile*>(this)->SavePartFile();
+ 
++	LogPowerShareHeldByPriority();
++}
++
++void CKnownFile::LogPowerShareHeldByPriority()
++{
+ 	const bool bHeld = IsPowerShareOn() && !IsPartFile() && IsPowerShareHeldByPriority();
+ 	if (bHeld != m_bPowerShareHeldByPriority) {
+ 		m_bPowerShareHeldByPriority = bHeld;
++		if (!IsPowerShareOn())
++			return; // 97zu: switched off, not back in PowerShare
+ 		AddLogLine(false, bHeld ? _T("PowerShare: \"%s\" is out of PowerShare while its upload priority is %s")
+ 			: _T("PowerShare: \"%s\" is in PowerShare again, its upload priority is %s")
+ 			, (LPCTSTR)GetFileName(), (LPCTSTR)GetUpPriorityDisplayString());
+@@ -1268,6 +1277,7 @@ void CKnownFile::SetPowerShareOn(bool bOn)
+ 	m_iPowerShareMode = bOn ? 1 : 0;
+ 	AddDebugLogLine(false, _T("PowerShare: switched %s for \"%s\"%s"), bOn ? _T("on") : _T("off"), (LPCTSTR)GetFileName()
+ 		, (bOn && IsPartFile()) ? _T(", inactive until the file is complete") : (bOn && !m_bPowerShareAuthorized) ? _T(", currently denied") : _T(""));
++	LogPowerShareHeldByPriority(); // 97zu
+ }
+ 
+ void CKnownFile::RemoveMetaDataTags(UINT uTagType)
+diff --git a/srchybrid/KnownFile.h b/srchybrid/KnownFile.h
+index 0717ac5..6c69167 100644
+--- a/srchybrid/KnownFile.h
++++ b/srchybrid/KnownFile.h
+@@ -78,6 +78,7 @@ public:
+ 	// A low or very low upload priority chosen for the file (not one set by auto priority)
+ 	// does not go with PowerShare; the mode is kept and acts again once the priority is raised
+ 	bool	IsPowerShareHeldByPriority() const;
++	void	LogPowerShareHeldByPriority(); // 97zu: when it has changed
+ 
+ 	// This has lost its meaning here. This is the total clients we know that want this file.
+ 	// Right now this number is used for auto priorities.
+@@ -185,5 +186,5 @@ private:
+ 	bool	m_bAICHRecoverHashSetAvailable;
+ 	sint8	m_iPowerShareMode;
+ 	bool	m_bPowerShareAuthorized;
+-	bool	m_bPowerShareHeldByPriority; // as last logged by SetUpPriority()
++	bool	m_bPowerShareHeldByPriority; // as last logged
+ };
+\ No newline at end of file

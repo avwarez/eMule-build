@@ -20,7 +20,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 
 - **Per-file switch:** a complete shared file can be set to PowerShare. Requests for it go ahead of the normal upload queue.
 - **When it is refused:** PowerShare is refused for a file that many others already have complete. It is allowed while some part is seen on at most one of the clients asking for it, or while the complete sources are no more than its parts.
-- **Low priority:** a file whose upload priority is set by hand to Low or Very low is held out of PowerShare until the priority is raised, and the log says so.
+- **Low priority:** a file whose upload priority is set by hand to Low or Very low is held out of PowerShare until the priority is raised, and the log says so, also when PowerShare is switched on for a file that already has such a priority.
 - **Keeping the slot:** a PowerShare client keeps its slot while nobody who ranks above ordinary clients is waiting. A LowID client that is not connected no longer holds a slot back.
 - **MorphXT settings:** the PowerShare setting stored by MorphXT in `known.met` is read. The one stored in `part.met` counts from the first start after the download has completed.
 
