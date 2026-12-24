@@ -1,0 +1,190 @@
+diff --git a/srchybrid/PartFileWriteThread.cpp b/srchybrid/PartFileWriteThread.cpp
+index f94643c..f0fe262 100644
+--- a/srchybrid/PartFileWriteThread.cpp
++++ b/srchybrid/PartFileWriteThread.cpp
+@@ -73,7 +73,14 @@ BOOL CPartFileWriteThread::GetNextCompletion(DWORD &dwWrite, DWORD &dwError, ULO
+ {
+ 	pCurIO = NULL;
+ 	dwError = 0;
+-	if (::GetQueuedCompletionStatus(m_hPort, &dwWrite, &completionKey, (LPOVERLAPPED*)&pCurIO, dwWait))
++	const BOOL bWritten = ::GetQueuedCompletionStatus(m_hPort, &dwWrite, &completionKey, (LPOVERLAPPED*)&pCurIO, dwWait);
++	if (pCurIO != NULL && pCurIO->pos == NULL) {
++		// 97zn: the packet of a write that failed at once, which was dealt with there (see m_listFailedIO)
++		pCurIO = NULL;
++		completionKey = WAKEUP;
++		return TRUE;
++	}
++	if (bWritten)
+ 		return TRUE;
+ 	dwError = ::GetLastError();
+ 	if (pCurIO != NULL) {
+@@ -164,6 +171,7 @@ UINT CPartFileWriteThread::RunInternal()
+ 			if (completionKey != WAKEUP) //ignore wakeups
+ 				WriteCompletionRoutine(dwWrite, dwError, pCurIO);
+ 		} while (GetNextCompletion(dwWrite, dwError, completionKey, pCurIO, 0));
++		FreeFailedIO();
+ 
+ 		if (!completionKey) //thread termination
+ 			break;
+@@ -181,11 +189,19 @@ UINT CPartFileWriteThread::RunInternal()
+ 
+ 	::CloseHandle(m_hPort);
+ 	m_hPort = 0;
++	FreeFailedIO();
+ 
+ 	m_eventThreadEnded.SetEvent();
+ 	return 0;
+ }
+ 
++// 97zn: the port has been emptied, so no packet refers to these any more
++void CPartFileWriteThread::FreeFailedIO()
++{
++	while (!m_listFailedIO.IsEmpty())
++		delete m_listFailedIO.RemoveHead();
++}
++
+ void CPartFileWriteThread::WriteBuffers()
+ {
+ 	//process internal list
+@@ -207,12 +223,14 @@ void CPartFileWriteThread::WriteBuffers()
+ 			pOvWrite->pFile = pFile;
+ 			pOvWrite->pBuffer = pBuffer;
+ 			pOvWrite->dwStart = ::GetTickCount();
++			pOvWrite->pos = NULL;
+ 
+ 			static const BYTE zero = 0;
+ 			if (!::WriteFile(pFile->m_hWrite, pBuffer->data ? pBuffer->data : &zero, (DWORD)(pBuffer->end - pBuffer->start + 1), NULL, (LPOVERLAPPED)pOvWrite)) {
+ 				DWORD dwError = ::GetLastError();
+ 				if (dwError != ERROR_IO_PENDING) {
+-					delete pOvWrite;
++					// 97zn: under Wine a write that fails at once is put on the port as well
++					m_listFailedIO.AddTail(pOvWrite);
+ 					theApp.QueueDebugLogLineEx(LOG_WARNING, _T("WriteBuffers error: %lu"), dwError);
+ 					FailWrite(item, dwError);
+ 					// 97q: closing the handle under the writes still going on would fail them too;
+diff --git a/srchybrid/PartFileWriteThread.h b/srchybrid/PartFileWriteThread.h
+index feab57e..eb01fe1 100644
+--- a/srchybrid/PartFileWriteThread.h
++++ b/srchybrid/PartFileWriteThread.h
+@@ -30,7 +30,7 @@ struct OverlappedWrite_Struct
+ 	OVERLAPPED				oOverlap; // must be the first member
+ 	CPartFile				*pFile;
+ 	PartFileBufferedData	*pBuffer;
+-	POSITION				pos; // in m_listPendingIO
++	POSITION				pos; // in m_listPendingIO, NULL if the write failed at once
+ 	DWORD					dwStart; // 97q: when the write was started, see WriteCompletionRoutine()
+ };
+ 
+@@ -64,12 +64,16 @@ private:
+ 
+ 	BOOL	GetNextCompletion(DWORD &dwWrite, DWORD &dwError, ULONG_PTR &completionKey, OverlappedWrite_Struct *&pCurIO, DWORD dwWait);
+ 	void	WriteBuffers();
++	void	FreeFailedIO();
+ 	static void	FailWrite(const ToWrite &item, DWORD dwError);
+ 	void	WriteCompletionRoutine(DWORD dwBytesWritten, DWORD dwError, const OverlappedWrite_Struct *pOvWrite);
+ 	static VOID CALLBACK FlushProc(PTP_CALLBACK_INSTANCE pInstance, PVOID pParam) noexcept;
+ 
+ 	CList<ToWrite>	m_listToWrite;
+ 	CTypedPtrList<CPtrList, OverlappedWrite_Struct*>	m_listPendingIO;
++	// 97zn: writes that failed at once. Windows sends no packet for them, Wine does, and the packet
++	// points to the structure: it is deleted only once the port has been emptied
++	CTypedPtrList<CPtrList, OverlappedWrite_Struct*>	m_listFailedIO;
+ 
+ 	CEvent	m_eventThreadEnded;
+ 	HANDLE	m_hPort;
+diff --git a/srchybrid/UploadDiskIOThread.cpp b/srchybrid/UploadDiskIOThread.cpp
+index 8105356..465a101 100644
+--- a/srchybrid/UploadDiskIOThread.cpp
++++ b/srchybrid/UploadDiskIOThread.cpp
+@@ -57,7 +57,14 @@ static char THIS_FILE[] = __FILE__;
+ BOOL CUploadDiskIOThread::GetNextCompletion(DWORD &dwRead, ULONG_PTR &completionKey, OverlappedRead_Struct *&pCurIO, DWORD dwWait)
+ {
+ 	pCurIO = NULL;
+-	if (::GetQueuedCompletionStatus(m_hPort, &dwRead, &completionKey, (LPOVERLAPPED*)&pCurIO, dwWait))
++	const BOOL bRead = ::GetQueuedCompletionStatus(m_hPort, &dwRead, &completionKey, (LPOVERLAPPED*)&pCurIO, dwWait);
++	if (pCurIO != NULL && pCurIO->pos == NULL) {
++		// 97zn: the packet of a read that failed at once, which was dealt with there (see m_listFailedIO)
++		pCurIO = NULL;
++		completionKey = WAKEUP;
++		return TRUE;
++	}
++	if (bRead)
+ 		return TRUE;
+ 	const DWORD dwError = ::GetLastError();
+ 	if (pCurIO != NULL) {
+@@ -182,6 +189,7 @@ UINT CUploadDiskIOThread::RunInternal()
+ 			if (completionKey != WAKEUP) //ignore wakeups
+ 				ReadCompletionRoutine(dwRead, pCurIO);
+ 		} while (GetNextCompletion(dwRead, completionKey, pCurIO, 0));
++		FreeFailedIO();
+ 
+ 		if (!completionKey) //thread termination
+ 			break;
+@@ -204,11 +212,19 @@ UINT CUploadDiskIOThread::RunInternal()
+ 
+ 	::CloseHandle(m_hPort);
+ 	m_hPort = 0;
++	FreeFailedIO();
+ 
+ 	m_eventThreadEnded.SetEvent();
+ 	return 0;
+ }
+ 
++// 97zn: the port has been emptied, so no packet refers to these any more
++void CUploadDiskIOThread::FreeFailedIO()
++{
++	while (!m_listFailedIO.IsEmpty())
++		delete m_listFailedIO.RemoveHead();
++}
++
+ bool CUploadDiskIOThread::AssociateFile(CKnownFile *pFile)
+ {
+ 	ASSERT(m_hPort && m_Run);
+@@ -310,13 +326,15 @@ void CUploadDiskIOThread::StartCreateNextBlockPackage(UploadingToClient_Struct *
+ 			pOverlappedRead->uStartOffset = currentblock->StartOffset;
+ 			pOverlappedRead->uEndOffset = currentblock->EndOffset;
+ 			pOverlappedRead->pBuffer = new byte[(size_t)uTogo];
++			pOverlappedRead->pos = NULL;
+ 			VERIFY(::QueryUnbiasedInterruptTime(&pOverlappedRead->ullStart));
+ 
+ 			if (!::ReadFile(pFile->m_hRead, pOverlappedRead->pBuffer, (DWORD)uTogo, NULL, (LPOVERLAPPED)pOverlappedRead)) {
+ 				DWORD dwError = ::GetLastError();
+ 				if (dwError != ERROR_IO_PENDING) {
+ 					delete[] pOverlappedRead->pBuffer;
+-					delete pOverlappedRead;
++					// 97zn: under Wine a read that fails at once is put on the port as well
++					m_listFailedIO.AddTail(pOverlappedRead);
+ 
+ 					if (dwError == ERROR_INVALID_USER_BUFFER || dwError == ERROR_NOT_ENOUGH_MEMORY || dwError == ERROR_NOT_ENOUGH_QUOTA) {
+ 						theApp.QueueDebugLogLineEx(LOG_WARNING, _T("ReadFile failed, possibly too many pending requests, trying again later"));
+diff --git a/srchybrid/UploadDiskIOThread.h b/srchybrid/UploadDiskIOThread.h
+index 22cad77..f7834da 100644
+--- a/srchybrid/UploadDiskIOThread.h
++++ b/srchybrid/UploadDiskIOThread.h
+@@ -32,7 +32,7 @@ struct OverlappedRead_Struct
+ 	uint64					uStartOffset;
+ 	uint64					uEndOffset;
+ 	BYTE					*pBuffer;
+-	POSITION				pos;
++	POSITION				pos; // in m_listPendingIO, NULL if the read failed at once
+ 	ULONGLONG				ullStart; // 97p: when the read was started, in 100 ns without the time the PC slept (97zk)
+ };
+ 
+@@ -55,6 +55,7 @@ private:
+ 	UINT		RunInternal();
+ 	BOOL		GetNextCompletion(DWORD &dwRead, ULONG_PTR &completionKey, OverlappedRead_Struct *&pCurIO, DWORD dwWait);
+ 	void		ReportTroubledFile(const CKnownFile *pFile);
++	void		FreeFailedIO();
+ 
+ 	bool		AssociateFile(CKnownFile *pFile);
+ 	static bool ShouldCompressBasedOnFilename(const CString &strFileName);
+@@ -66,6 +67,9 @@ private:
+ 
+ 	CEvent		m_eventThreadEnded;
+ 	CTypedPtrList<CPtrList, OverlappedRead_Struct*>	m_listPendingIO;
++	// 97zn: reads that failed at once. Windows sends no packet for them, Wine does, and the packet
++	// points to the structure: it is deleted only once the port has been emptied
++	CTypedPtrList<CPtrList, OverlappedRead_Struct*>	m_listFailedIO;
+ 	// 97p: files a read failed or was slow on, for LowerPriorityOfTroubledFiles()
+ 	CMap<CSKey, const CSKey&, bool, bool> m_mapTroubledFiles;
+ 	CCriticalSection m_csTroubledFiles;
