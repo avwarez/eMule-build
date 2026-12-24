@@ -26,7 +26,7 @@ index 30269cf..394d3e2 100644
  };
 \ No newline at end of file
 diff --git a/srchybrid/WebServer.cpp b/srchybrid/WebServer.cpp
-index 597a4a9..806adb7 100644
+index 597a4a9..438be77 100644
 --- a/srchybrid/WebServer.cpp
 +++ b/srchybrid/WebServer.cpp
 @@ -350,6 +350,26 @@ void CWebServer::_ConnectToServer(const CString &sIP, int nPort)
@@ -56,7 +56,19 @@ index 597a4a9..806adb7 100644
  void CWebServer::_ProcessURL(const ThreadData &Data)
  {
  	if (!theApp.IsRunning())
-@@ -373,8 +393,7 @@ void CWebServer::_ProcessURL(const ThreadData &Data)
+@@ -361,20 +381,13 @@ void CWebServer::_ProcessURL(const ThreadData &Data)
+ 
+ 	InitThreadLocale();
+ 
+-	//(0.29b)//////////////////////////////////////////////////////////////////
+-	// Here we are in real trouble! We are accessing the entire emule main thread
+-	// data without any synchronization!! Either we use the message pump for m_pdlgEmule
+-	// or use some hundreds of critical sections... For now, an exception handler
+-	// should prevent the worst things.
+-	//////////////////////////////////////////////////////////////////////////
+ 	(void)::CoInitialize(NULL);
+ 
+ #ifndef _DEBUG
  	try {
  #endif
  		bool bUseGzip = thePrefs.GetWebUseGzip();
@@ -66,7 +78,7 @@ index 597a4a9..806adb7 100644
  
  		uint32 myip = inet_addr(ipstrA(Data.inadr));
  
-@@ -3714,9 +3733,9 @@ CString CWebServer::_GetSearch(const ThreadData &Data)
+@@ -3714,9 +3727,9 @@ CString CWebServer::_GetSearch(const ThreadData &Data)
  		CString strResponse(_GetPlainResString(IDS_SW_SEARCHINGINFO));
  		try {
  			if (pParams->eType != SearchTypeKademlia) {
