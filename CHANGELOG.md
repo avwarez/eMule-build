@@ -22,11 +22,11 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **When it is refused:** PowerShare is refused for a file that many others already have complete. It is allowed while some part is seen on at most one of the clients asking for it, or while the complete sources are no more than its parts.
 - **Low priority:** a file whose upload priority is set by hand to Low or Very low is held out of PowerShare until the priority is raised, and the log says so.
 - **Keeping the slot:** a PowerShare client keeps its slot while nobody who ranks above ordinary clients is waiting. A LowID client that is not connected no longer holds a slot back.
-- **MorphXT settings:** the PowerShare setting stored by MorphXT in `part.met` and `known.met` is read.
+- **MorphXT settings:** the PowerShare setting stored by MorphXT in `known.met` is read. The one stored in `part.met` counts from the first start after the download has completed.
 
 ### Network
 
-- **Port mapping:** port mapping (UPnP IGD, NAT-PMP, PCP) is done with libplum, which is now the default method. The old Windows UPnP service method has been removed, along with its two Tweaks options. With `BindAddr` set in `preferences.ini`, the ports are mapped to that address, through the router of its network.
+- **Port mapping:** port mapping (UPnP IGD, NAT-PMP, PCP) is done with libplum. The two methods of 0.72a, MiniUPnP and the Windows UPnP service, have been removed, along with the two Tweaks options of the latter. With `BindAddr` set in `preferences.ini`, the ports are mapped to that address, through the router of its network.
 - **libplum update:** libplum is built from its current upstream version, which brings its latest fixes to UPnP, HTTP and PCP handling.
 - **Windows Firewall check:** at startup eMule checks whether Windows Firewall lets other clients reach its TCP and UDP ports, and the log says which rule or network profile allows or blocks each port.
 - **Firewall bar:** if inbound connections are blocked, a bar at the top of the window offers «Allow», which adds the needed rules with administrator rights, or «Ignore». A block rule limited to some remote addresses is left as it is, so those addresses stay blocked.
@@ -71,7 +71,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 
 ### Stability
 
-- **UPnP shutdown:** UPnP discovery is stopped by waiting for it to end, not by killing its thread.
+- **Thread shutdown:** the threads of the port mapping and of the web interface are stopped by waiting for them to end, not by killing them.
 - **Long uptime:** the Windows millisecond counter that eMule's timers use goes back to 0 every 49.7 days of Windows uptime, and fast startup does not reset it. Around that point the connections could all be dropped at once, and a timer could stop until eMule was restarted. The timers now work across it.
 - **Kad callback:** sending a message, asking for the shared files or connecting to a friend no longer closes eMule when the other client is a LowID found through Kad that is no longer a source of ours. The connection now fails instead, as for any LowID that cannot be reached.
 - **Compressed blocks:** compressed blocks from sources are unpacked within the size of their block; data that does not fit is refused earlier.
