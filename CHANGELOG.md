@@ -11,7 +11,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 ### Downloads
 
 - **Write failures:** a download whose data cannot be written is paused instead of set to error, and the data already received stays in memory. A full or failing disk pauses every download on it; downloads on other disks go on. With the disk space check on, a full disk is handled as in 0.72a: the downloads are paused for lack of space, and they resume on their own once there is room again only if the minimum free space is 0; otherwise they are resumed by hand.
-- **Resuming:** a download paused by a write failure starts writing again when it is resumed by hand, beginning with the data that could not be written before.
+- **Resuming:** a download paused by a write failure starts writing again when it is resumed by hand, beginning with the data that could not be written before. Until then it stays paused, also after eMule is restarted: the option that starts the next paused file when another one completes passes over it.
 - **Periodic flush:** the periodic flush of download data to disk runs in the background, so a slow disk no longer freezes the window.
 - **Completion:** when a download completes, the final hash check starts only after all of its data has reached the disk.
 - **Reserved names:** a download whose name is a reserved Windows device name (CON, NUL, COM1…) no longer overflows a buffer when it completes.

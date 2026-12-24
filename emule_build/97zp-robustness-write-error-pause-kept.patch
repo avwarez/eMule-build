@@ -1,0 +1,168 @@
+diff --git a/srchybrid/DownloadQueue.cpp b/srchybrid/DownloadQueue.cpp
+index 06e3ee7..cf964fd 100644
+--- a/srchybrid/DownloadQueue.cpp
++++ b/srchybrid/DownloadQueue.cpp
+@@ -239,10 +239,12 @@ void CDownloadQueue::StartNextFileIfPrefs(int cat)
+ {
+ 	int i = thePrefs.StartNextFile();
+ 	if (i)
+-		StartNextFile((i > 1 ? cat : -1), (i != 3));
++		StartNextFile((i > 1 ? cat : -1), (i != 3), true);
+ }
+ 
+-void CDownloadQueue::StartNextFile(int cat, bool force)
++// 97zp: bAutomatic - not asked for by the user; it passes over the downloads paused by a write error,
++// which are resumed by hand only, as the disk they are on is not to be trusted
++void CDownloadQueue::StartNextFile(int cat, bool force, bool bAutomatic)
+ {
+ 	CPartFile *pfile = NULL;
+ 
+@@ -251,6 +253,7 @@ void CDownloadQueue::StartNextFile(int cat, bool force)
+ 		for (POSITION pos = filelist.GetHeadPosition(); pos != NULL;) {
+ 			CPartFile *cur_file = filelist.GetNext(pos);
+ 			if (cur_file->GetStatus() == PS_PAUSED
++				&& !(bAutomatic && cur_file->IsPausedOnWriteError())
+ 				&& (cur_file->GetCategory() == (UINT)cat
+ 					|| (!cat && !thePrefs.GetCategory(0)->filter && cur_file->GetCategory() > 0)
+ 				   )
+@@ -267,7 +270,9 @@ void CDownloadQueue::StartNextFile(int cat, bool force)
+ 	if (cat == -1 || (pfile == NULL && force))
+ 		for (POSITION pos = filelist.GetHeadPosition(); pos != NULL;) {
+ 			CPartFile *cur_file = filelist.GetNext(pos);
+-			if (cur_file->GetStatus() == PS_PAUSED && CPartFile::RightFileHasHigherPrio(pfile, cur_file))
++			if (cur_file->GetStatus() == PS_PAUSED
++				&& !(bAutomatic && cur_file->IsPausedOnWriteError())
++				&& CPartFile::RightFileHasHigherPrio(pfile, cur_file))
+ 				// pick first found matching file, since they are sorted in prio order with most important file first.
+ 				pfile = cur_file;
+ 		}
+diff --git a/srchybrid/DownloadQueue.h b/srchybrid/DownloadQueue.h
+index d50ea33..5de4310 100644
+--- a/srchybrid/DownloadQueue.h
++++ b/srchybrid/DownloadQueue.h
+@@ -90,7 +90,7 @@ public:
+ 	CPartFile* GetFileByKadFileSearchID(uint32 id) const;
+ 
+ 	void	StartNextFileIfPrefs(int cat);
+-	void	StartNextFile(int cat = -1, bool force = false);
++	void	StartNextFile(int cat = -1, bool force = false, bool bAutomatic = false);
+ 
+ 	void	RefilterAllComments();
+ 
+diff --git a/srchybrid/Opcodes.h b/srchybrid/Opcodes.h
+index 1baee4b..16ab81a 100644
+--- a/srchybrid/Opcodes.h
++++ b/srchybrid/Opcodes.h
+@@ -487,6 +487,7 @@
+ #define	FT_ED2K_MEDIA_BITRATE	"bitrate"	// <uint32>
+ #define	FT_ED2K_MEDIA_CODEC		"codec"		// <string>
+ #define	FT_POWERSHARE			"ZZUL_POWERSHARE"	// <uint32> PowerShare mode, written by MorphXT too
++#define	FT_PAUSEDONWRITEERROR	"PausedOnWriteError"	// <uint32> 97zp: along with FT_STATUS
+ #define TAG_NSENT				"# Sent"
+ #define TAG_ONIP				"ip"
+ #define TAG_ONPORT				"port"
+diff --git a/srchybrid/PartFile.cpp b/srchybrid/PartFile.cpp
+index 5db002f..909cd3c 100644
+--- a/srchybrid/PartFile.cpp
++++ b/srchybrid/PartFile.cpp
+@@ -276,6 +276,7 @@ void CPartFile::Init()
+ 	m_iDownPriority = m_iDownPriority ? PR_HIGH : PR_NORMAL;
+ 	m_paused = false;
+ 	m_stopped = false;
++	m_bPausedOnWriteError = false;
+ 	m_bPauseOnPreview = false;
+ 	m_insufficient = false;
+ 	m_bCompletionError = false;
+@@ -361,6 +362,7 @@ void CPartFile::AssertValid() const
+ 	ASSERT(m_iDownPriority == PR_LOW || m_iDownPriority == PR_NORMAL || m_iDownPriority == PR_HIGH);
+ 	CHECK_BOOL(m_paused);
+ 	CHECK_BOOL(m_stopped);
++	CHECK_BOOL(m_bPausedOnWriteError);
+ 	CHECK_BOOL(m_insufficient);
+ 	CHECK_BOOL(m_bCompletionError);
+ 	CHECK_BOOL(m_bAICHPartHashsetNeeded);
+@@ -958,7 +960,9 @@ EPartFileLoadResult CPartFile::LoadPartFile(LPCTSTR in_directory, LPCTSTR in_fil
+ 						ASSERT(0);
+ 					break;
+ 				default:
+-					if (newtag->GetNameID() == 0 && (newtag->GetName()[0] == FT_GAPSTART || newtag->GetName()[0] == FT_GAPEND)) {
++					if (newtag->HasName() && CmpED2KTagName(newtag->GetName(), FT_PAUSEDONWRITEERROR) == 0)
++						m_bPausedOnWriteError = true;
++					else if (newtag->GetNameID() == 0 && (newtag->GetName()[0] == FT_GAPSTART || newtag->GetName()[0] == FT_GAPEND)) {
+ 						ASSERT(newtag->IsInt64(true));
+ 						if (newtag->IsInt64(true)) {
+ 							UINT gapkey = atoi(&newtag->GetName()[1]);
+@@ -982,6 +986,9 @@ EPartFileLoadResult CPartFile::LoadPartFile(LPCTSTR in_directory, LPCTSTR in_fil
+ 			delete newtag;
+ 		}
+ 
++		if (!m_paused)
++			m_bPausedOnWriteError = false; // 97zp: resumed by another version, which kept the tag
++
+ 		//m_bAICHPartHashsetNeeded = m_FileIdentifier.GetTheoreticalAICHPartHashCount() > 0;
+ 		if (bHadAICHHashSetTag)
+ 			if (m_FileIdentifier.VerifyAICHHashSet()) {
+@@ -1242,6 +1249,11 @@ bool CPartFile::SavePartFile(bool bDontOverrideBak)
+ 			CTag statustag(FT_STATUS, 1);
+ 			statustag.WriteTagToFile(file);
+ 			++uTagCount;
++			if (m_bPausedOnWriteError) {
++				CTag errortag(FT_PAUSEDONWRITEERROR, (uint64)1);
++				errortag.WriteTagToFile(file);
++				++uTagCount;
++			}
+ 		}
+ 
+ 		CTag prioritytag(FT_DLPRIORITY, IsAutoDownPriority() ? PR_AUTO : m_iDownPriority);
+@@ -3367,6 +3379,7 @@ void CPartFile::ResumeFile(bool resort)
+ {
+ 	if (status == PS_COMPLETE || status == PS_COMPLETING)
+ 		return;
++	m_bPausedOnWriteError = false;
+ 	if (status == PS_ERROR && m_bCompletionError) {
+ 		if (m_gaplist.IsEmpty() && m_BufferedData_list.IsEmpty()) {
+ 			// file rehashing could probably be avoided, but better be on the safe side.
+@@ -4333,6 +4346,7 @@ void CPartFile::PauseDownloadsOnVolume()
+ 		if (pFile == NULL || pFile->m_paused || pFile->status == PS_ERROR || pFile->status == PS_COMPLETE || pFile->status == PS_COMPLETING)
+ 			continue;
+ 		if (pFile == this || GetVolumeOfFolder(pFile->GetTmpPath()).CompareNoCase(strVolume) == 0) {
++			pFile->m_bPausedOnWriteError = true; // 97zp: before the pause, which saves it
+ 			pFile->PauseFile(false, false);
+ 			++uPaused;
+ 		}
+@@ -4366,6 +4380,7 @@ bool CPartFile::FlushBeforeFinalHash()
+ 		, (LPCTSTR)GetFileName(), dwError);
+ 	m_dwFinalFlushError = dwError;
+ 	m_paused = m_stopped = true;
++	m_bPausedOnWriteError = true;
+ 	_SetStatus(PS_ERROR); // 97zd: not SetStatus(), which updates the GUI: this is not the main thread, see PerformFileCompleteEnd()
+ 	m_bCompletionError = true;
+ 	SetFileOp(PFOP_NONE);
+@@ -4400,6 +4415,7 @@ void CPartFile::FlushBuffersExceptionHandler(CFileException *ex)
+ 			else
+ 				PauseFile(true);
+ 	} else {
++		m_bPausedOnWriteError = true; // 97zp: before the pause below, which saves it
+ 		if (thePrefs.IsErrorBeepEnabled())
+ 			Beep(800, 200);
+ 
+diff --git a/srchybrid/PartFile.h b/srchybrid/PartFile.h
+index 0cbd406..1c2c50b 100644
+--- a/srchybrid/PartFile.h
++++ b/srchybrid/PartFile.h
+@@ -245,6 +245,7 @@ public:
+ 	bool	CanStopFile() const;
+ 	bool	CanPauseFile() const;
+ 	bool	CanResumeFile() const;
++	bool	IsPausedOnWriteError() const				{ return m_bPausedOnWriteError; }
+ 	bool	IsPausingOnPreview() const					{ return m_bPauseOnPreview && IsPreviewableFileType() && CanPauseFile(); }
+ 
+ 	void	OpenFile() const;
+@@ -413,6 +414,7 @@ private:
+ 	uint8	m_iDownPriority;
+ 	bool	m_paused;
+ 	bool	m_stopped;
++	bool	m_bPausedOnWriteError;	// 97zp: until resumed by hand, see CDownloadQueue::StartNextFile()
+ 	bool	m_bPauseOnPreview;
+ 	bool	m_insufficient;
+ 	bool	m_bCompletionError;
