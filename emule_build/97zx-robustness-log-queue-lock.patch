@@ -1,0 +1,47 @@
+diff --git a/srchybrid/Emule.cpp b/srchybrid/Emule.cpp
+index 12e0560..c25887c 100644
+--- a/srchybrid/Emule.cpp
++++ b/srchybrid/Emule.cpp
+@@ -1236,25 +1236,34 @@ void CemuleApp::QueueLogLineEx(UINT uFlags, LPCTSTR line, ...)
+ 
+ void CemuleApp::HandleDebugLogQueue()
+ {
+-	m_queueLock.Lock();
+-	while (!m_QueueDebugLog.IsEmpty()) {
+-		const SLogItem *newItem = m_QueueDebugLog.RemoveHead();
++	// 97zx: take the lines and write them without the lock, so that the other threads can go on logging meanwhile
++	CTypedPtrList<CPtrList, SLogItem*> lines;
++	{
++		CSingleLock lock(&m_queueLock, TRUE);
++		lines.AddTail(&m_QueueDebugLog);
++		m_QueueDebugLog.RemoveAll();
++	}
++	while (!lines.IsEmpty()) {
++		const SLogItem *newItem = lines.RemoveHead();
+ 		if (thePrefs.GetVerbose())
+ 			Log(newItem->uFlags, _T("%s"), (LPCTSTR)newItem->line);
+ 		delete newItem;
+ 	}
+-	m_queueLock.Unlock();
+ }
+ 
+ void CemuleApp::HandleLogQueue()
+ {
+-	m_queueLock.Lock();
+-	while (!m_QueueLog.IsEmpty()) {
+-		const SLogItem *newItem = m_QueueLog.RemoveHead();
++	CTypedPtrList<CPtrList, SLogItem*> lines;
++	{
++		CSingleLock lock(&m_queueLock, TRUE);
++		lines.AddTail(&m_QueueLog);
++		m_QueueLog.RemoveAll();
++	}
++	while (!lines.IsEmpty()) {
++		const SLogItem *newItem = lines.RemoveHead();
+ 		Log(newItem->uFlags, _T("%s"), (LPCTSTR)newItem->line);
+ 		delete newItem;
+ 	}
+-	m_queueLock.Unlock();
+ }
+ 
+ void CemuleApp::ClearDebugLogQueue(bool bDebugPendingMsgs)
