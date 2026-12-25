@@ -1,0 +1,12 @@
+diff --git a/srchybrid/PartFileWriteThread.h b/srchybrid/PartFileWriteThread.h
+index eb01fe1..a11129f 100644
+--- a/srchybrid/PartFileWriteThread.h
++++ b/srchybrid/PartFileWriteThread.h
+@@ -42,7 +42,6 @@ public:
+ 	~CPartFileWriteThread();
+ 	CPartFileWriteThread(const CPartFileWriteThread&) = delete;
+ 	CPartFileWriteThread& operator=(const CPartFileWriteThread&) = delete;
+-	CCriticalSection m_lockWriteList;
+ 
+ 	void	EndThread();	//completionkey == 0
+ 	void	WakeUpCall();	//completionkey == -1
