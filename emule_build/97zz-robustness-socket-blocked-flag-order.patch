@@ -1,0 +1,44 @@
+diff --git a/srchybrid/EMSocket.cpp b/srchybrid/EMSocket.cpp
+index 107d48e..212d301 100644
+--- a/srchybrid/EMSocket.cpp
++++ b/srchybrid/EMSocket.cpp
+@@ -669,12 +669,13 @@ SocketSentBytes CEMSocket::SendStd(uint32 maxNumberOfBytesToSend, uint32 minFrag
+ 
+ 				lastSent = timeGetTime();
+ 
++				// 97zz: set before sending and left alone if the send blocks: OnSend(), in the main thread,
++				// clears it without the lock and may do so before Send() has returned here
++				m_bBusy = true;
+ 				uint32 result = CEncryptedStreamSocket::Send(sendbuffer + m_sent, tosend); // deadlake PROXYSUPPORT - changed to AsyncSocketEx
+ 				if (result == (uint32)SOCKET_ERROR) {
+ 					uint32 error = (uint32)CAsyncSocket::GetLastError();
+ 					if (error == WSAEWOULDBLOCK) {
+-						m_bBusy = true;
+-
+ 						//m_wasBlocked = true;
+ 						sendLocker.Unlock();
+ 
+@@ -682,6 +683,7 @@ SocketSentBytes CEMSocket::SendStd(uint32 maxNumberOfBytesToSend, uint32 minFrag
+ 						return ret;
+ 					}
+ 					// Send() gave an error
++					m_bBusy = false;
+ 					ret.success = false;
+ 					//DEBUG_ONLY( AddDebugLogLine(true,"EMSocket: An error has occurred: %i", error) );
+ 				} else {
+diff --git a/srchybrid/UDPSocket.cpp b/srchybrid/UDPSocket.cpp
+index eda3480..19d8378 100644
+--- a/srchybrid/UDPSocket.cpp
++++ b/srchybrid/UDPSocket.cpp
+@@ -656,10 +656,10 @@ void CUDPSocket::OnSend(int nErrorCode)
+ 			DebugLogError(_T("Error: Server UDP socket: Failed to send packet - %s"), (LPCTSTR)GetErrorMessage(nErrorCode, 1));
+ 		return;
+ 	}
+-	m_bWouldBlock = false;
+ 
+ // ZZ:UploadBandWithThrottler (UDP) -->
+ 	sendLocker.Lock();
++	m_bWouldBlock = false; // 97zz: under the lock, or a SendTo() that is just failing could set it again after this
+ 	bool bQueue = !controlpacket_queue.IsEmpty();
+ 	sendLocker.Unlock();
+ 	if (bQueue)
