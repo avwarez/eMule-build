@@ -19,6 +19,42 @@ index cf964fd..c9dc36e 100644
  }
  
  // 97zp: bAutomatic - not asked for by the user; it passes over the downloads paused by a write error,
+diff --git a/srchybrid/KnownFile.cpp b/srchybrid/KnownFile.cpp
+index d73963a..0663fb7 100644
+--- a/srchybrid/KnownFile.cpp
++++ b/srchybrid/KnownFile.cpp
+@@ -105,14 +105,18 @@ CKnownFile::~CKnownFile()
+ 
+ CTypedPtrList<CPtrList, CKnownFile*> CKnownFile::s_listToDelete;
+ 
++static CMap<CKnownFile*, CKnownFile*, DWORD, DWORD> s_mapDiagDelete; // 99a: since when the files in s_listToDelete wait
++
+ // 97zza: the file must be off every list from which a disk thread could get it, so that the
+ // number of its uses can only go down
+ void CKnownFile::DeleteWhenUnused()
+ {
+ 	const int nDiskUses = m_nDiskUses;
+-	if (nDiskUses <= 0)
++	if (nDiskUses <= 0) {
++		AddDebugLogLine(false, _T("DIAG|97zza: \"%s\" is removed from memory at once, no disk operation uses it"), (LPCTSTR)GetFileName()); // 99a
+ 		delete this;
+-	else {
++	} else {
++		s_mapDiagDelete[this] = ::GetTickCount(); // 99a
+ 		AddDebugLogLine(false, _T("\"%s\" is removed from memory after the %d disk operations still using it"), (LPCTSTR)GetFileName(), nDiskUses);
+ 		s_listToDelete.AddTail(this);
+ 	}
+@@ -126,6 +130,10 @@ void CKnownFile::DeleteUnusedFiles(bool bAll)
+ 		CKnownFile *pFile = s_listToDelete.GetNext(pos);
+ 		if (bAll || pFile->m_nDiskUses <= 0) {
+ 			s_listToDelete.RemoveAt(pos2);
++			// 99a
++			AddDebugLogLine(false, _T("DIAG|97zza: \"%s\" is now removed from memory%s, after %lu ms, disk operations left: %d"), (LPCTSTR)pFile->GetFileName()
++				, bAll ? _T(" at shutdown") : _T(""), ::GetTickCount() - s_mapDiagDelete[pFile], (int)pFile->m_nDiskUses);
++			s_mapDiagDelete.RemoveKey(pFile);
+ 			delete pFile;
+ 		}
+ 	}
 diff --git a/srchybrid/ListenSocket.cpp b/srchybrid/ListenSocket.cpp
 index ec55eeb..c491801 100644
 --- a/srchybrid/ListenSocket.cpp
@@ -40,8 +76,23 @@ index ec55eeb..c491801 100644
  				client->ClearSentOutOfPartReqs(); // 97zs: it does want a slot, see CUploadQueue::FindBestClientInQueue()
  				theApp.uploadqueue->AddClientToQueue(client);
  			} else
+diff --git a/srchybrid/PartFile.cpp b/srchybrid/PartFile.cpp
+index 9a74227..6449016 100644
+--- a/srchybrid/PartFile.cpp
++++ b/srchybrid/PartFile.cpp
+@@ -3075,6 +3075,10 @@ void CPartFile::DeletePartFile()
+ {
+ 	ASSERT(!m_bPreviewing);
+ 
++	if (!m_bDelayDelete || GetFileOp() == PFOP_NONE) // 99a: not at every check while a file operation is awaited
++		AddDebugLogLine(false, _T("DIAG|97zza: cancelling \"%s\", %I64u bytes in the buffer, disk writes under way: %d, file operation: %u"), (LPCTSTR)GetFileName()
++			, m_nTotalBufferData, (int)m_iWrites, (UINT)GetFileOp());
++
+ 	// Barry - Need to tell any connected clients to stop sending the file
+ 	StopFile(true);
+ 
 diff --git a/srchybrid/PartFileWriteThread.cpp b/srchybrid/PartFileWriteThread.cpp
-index f0fe262..af19565 100644
+index 190aad7..d1290cd 100644
 --- a/srchybrid/PartFileWriteThread.cpp
 +++ b/srchybrid/PartFileWriteThread.cpp
 @@ -76,6 +76,8 @@ BOOL CPartFileWriteThread::GetNextCompletion(DWORD &dwWrite, DWORD &dwError, ULO
@@ -69,7 +120,7 @@ index 2d0ee15..daadb75 100644
  		// loop, with a time after curTick
  		if ((LONG)(curTick - tmpkey) >= (LONG)dwServerConnectTimeout) {
 diff --git a/srchybrid/UploadDiskIOThread.cpp b/srchybrid/UploadDiskIOThread.cpp
-index 0b578dd..08b1b9b 100644
+index 900d2ec..82e5987 100644
 --- a/srchybrid/UploadDiskIOThread.cpp
 +++ b/srchybrid/UploadDiskIOThread.cpp
 @@ -60,6 +60,8 @@ BOOL CUploadDiskIOThread::GetNextCompletion(DWORD &dwRead, ULONG_PTR &completion
@@ -82,10 +133,10 @@ index 0b578dd..08b1b9b 100644
  		completionKey = WAKEUP;
  		return TRUE;
 diff --git a/srchybrid/UploadQueue.cpp b/srchybrid/UploadQueue.cpp
-index 79439c9..5e78b50 100644
+index 668ac30..749474d 100644
 --- a/srchybrid/UploadQueue.cpp
 +++ b/srchybrid/UploadQueue.cpp
-@@ -787,14 +787,21 @@ void CUploadQueue::RemoveFromWaitingQueue(POSITION pos, bool updatewindow)
+@@ -788,14 +788,21 @@ void CUploadQueue::RemoveFromWaitingQueue(POSITION pos, bool updatewindow)
  	todelete->SetUploadState(US_NONE);
  }
  
@@ -108,7 +159,7 @@ index 79439c9..5e78b50 100644
  		uint32 score = cur_client->GetScore(true, false);
  		if (score > m_imaxscore)
  			m_imaxscore = score;
-@@ -879,6 +886,18 @@ bool CUploadQueue::CheckForTimeOver(CUpDownClient *client)
+@@ -880,6 +887,18 @@ bool CUploadQueue::CheckForTimeOver(CUpDownClient *client)
  			return true;
  		}
  
