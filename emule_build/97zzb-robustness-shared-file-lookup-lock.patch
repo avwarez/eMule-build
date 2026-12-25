@@ -1,5 +1,5 @@
 diff --git a/srchybrid/SharedFileList.cpp b/srchybrid/SharedFileList.cpp
-index 86fdb5f..67f5b27 100644
+index 86fdb5f..ab5fdcc 100644
 --- a/srchybrid/SharedFileList.cpp
 +++ b/srchybrid/SharedFileList.cpp
 @@ -41,6 +41,8 @@
@@ -29,7 +29,7 @@ index 86fdb5f..67f5b27 100644
 +CKnownFile* CSharedFileList::GetFileByID(const uchar *hash, CFileDiskUse &rFileUse) const
 +{
 +	CSingleLock listlock(&m_mutWriteList, TRUE);
-+	CKnownFile *found_file;
++	CKnownFile *found_file = NULL;
 +	if (hash == NULL || !m_Files_map.Lookup(CCKey(hash), found_file))
 +		return NULL;
 +	rFileUse.Set(found_file);
