@@ -1,0 +1,205 @@
+diff --git a/srchybrid/ToolTipCtrlX.cpp b/srchybrid/ToolTipCtrlX.cpp
+index 6fc4142..9600a3b 100644
+--- a/srchybrid/ToolTipCtrlX.cpp
++++ b/srchybrid/ToolTipCtrlX.cpp
+@@ -98,38 +98,8 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 	CWnd *pwnd = CWnd::FromHandle(pNMCD->nmcd.hdr.hwndFrom);
+ 	CDC *pdc = CDC::FromHandle(pNMCD->nmcd.hdc);
+ 
+-	// Windows Vista (General)
+-	// -----------------------
+-	// *Need* to use (some aspects) of the 'TOOLTIP' theme to get typical Vista tooltips.
+-	//
+-	// Windows Vista *without* SP1
+-	// ---------------------------
+-	// The Vista 'TOOLTIP' theme offers a bold version of the standard tooltip font via
+-	// the TTP_STANDARDTITLE part id. Furthermore TTP_STANDARDTITLE is the same font as
+-	// the standard tooltip font (TTP_STANDARD). So, the 'TOOLTIP' theme can get used
+-	// thoroughly.
+-	//
+-	// Windows Vista *with* SP1
+-	// ------------------------
+-	// The Vista SP1(!) 'TOOLTIP' theme does *not* offer a bold font. Keep
+-	// in mind that TTP_STANDARDTITLE does not return a bold font. Keep also in mind
+-	// that TTP_STANDARDTITLE is even a *different* font than TTP_STANDARD!
+-	// Which means, that TTP_STANDARDTITLE should *not* be used within the same line
+-	// as TTP_STANDARD. It just looks weird. TTP_STANDARDTITLE could be used for a
+-	// single line (the title line), but it would though not give us a bold font.
+-	// So, actually we can use the Vista 'TOOLTIP' theme only for getting the proper
+-	// tooltip background.
+-	//
+-	bool bUseEmbeddedThemeFonts = false;
+-	HTHEME hTheme = NULL;
+-	if (theApp.IsVistaThemeActive()) {
+-		hTheme = ::OpenThemeData(*pwnd, L"TOOLTIP");
+-		// Using the theme's fonts works only under Vista without SP1. When SP1
+-		// is installed the fonts which are used for TTP_STANDARDTITLE and TTP_STANDARD
+-		// do no longer match (should not get displayed within the same text line).
+-		if (hTheme)
+-			bUseEmbeddedThemeFonts = true;
+-	}
++	// With visual styles active the 'TOOLTIP' theme gives background, fonts and text color.
++	HTHEME hTheme = theApp.IsVistaThemeActive() ? ::OpenThemeData(*pwnd, L"TOOLTIP") : NULL;
+ 
+ 	CString strText;
+ 	pwnd->GetWindowText(strText);
+@@ -138,47 +108,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 	pwnd->GetWindowRect(&rcWnd);
+ 
+ 	CFont *pOldDCFont = NULL;
+-	if (hTheme == NULL || !bUseEmbeddedThemeFonts) {
+-		// If we have a theme, we try to query the correct fonts from it
+-		if (m_fontNormal.m_hObject == NULL && hTheme) {
+-			// Windows Vista Ultimate, 6.0.6001 SP1 Build 6001, English with German Language Pack
+-			// ----------------------------------------------------------------------------------
+-			// TTP_STANDARD, TTSS_NORMAL
+-			//  Height   -12
+-			//  Weight   400
+-			//  CharSet  1
+-			//  Quality  5
+-			//  FaceName "Segoe UI"
+-			//
+-			// TTP_STANDARDTITLE, TTSS_NORMAL
+-			//  Height   -12
+-			//  Weight   400
+-			//  CharSet  1
+-			//  Quality  5
+-			//  FaceName "Segoe UI Fett" (!!!) Note: "Fett" (that is German !?)
+-			//
+-			// That font name ("Segoe UI *Fett*") looks quite suspicious. I would not be surprised
+-			// if that eventually leads to a problem within the font mapper which may not be capable
+-			// of finding the (English) version of that font and thus falls back to the standard
+-			// system font. At least this would explain why the TTP_STANDARD and TTP_STANDARDTITLE
+-			// fonts are *different* on that particular Windows Vista system.
+-			LOGFONTW lf;
+-			if (::GetThemeFont(hTheme, pdc->m_hDC, TTP_STANDARD, TTSS_NORMAL, TMT_FONT, &lf) == S_OK) {
+-				VERIFY(m_fontNormal.CreateFontIndirect(&lf));
+-
+-				if (m_bCol1Bold && m_fontBold.m_hObject == NULL) {
+-					memset(&lf, 0, sizeof lf);
+-					if (::GetThemeFont(hTheme, pdc->m_hDC, TTP_STANDARDTITLE, TTSS_NORMAL, TMT_FONT, &lf) == S_OK)
+-						VERIFY(m_fontBold.CreateFontIndirect(&lf));
+-				}
+-
+-				// Get the tooltip font color
+-				COLORREF crText;
+-				if (::GetThemeColor(hTheme, TTP_STANDARD, TTSS_NORMAL, TMT_TEXTCOLOR, &crText) == S_OK)
+-					m_crTooltipTextColor = crText;
+-			}
+-		}
+-
++	if (hTheme == NULL) {
+ 		// If needed, create the standard tooltip font which was queried from the system metrics
+ 		if (m_fontNormal.m_hObject == NULL && m_lfNormal.lfHeight != 0)
+ 			VERIFY(m_fontNormal.CreateFontIndirect(&m_lfNormal));
+@@ -196,7 +126,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 			}
+ 		}
+ 
+-		// Set the font color (queried from system metrics or queried from theme)
++		// Set the font color (queried from system metrics)
+ 		pdc->SetTextColor(m_crTooltipTextColor);
+ 	}
+ 
+@@ -238,7 +168,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 		const CStringW strLine(strLineT);
+ 		int iColon = bAutoFormatText ? strLine.Find(L':') : -1;
+ 		if (iColon >= 0) {
+-			if (hTheme && bUseEmbeddedThemeFonts) {
++			if (hTheme) {
+ 				::GetThemeTextExtent(hTheme, *pdc, m_bCol1Bold ? TTP_STANDARDTITLE : TTP_STANDARD, TTSS_NORMAL, strLine, iColon + 1, m_dwCol1DrawTextFlags, &rcBounding, &rcExtent);
+ 				siz.SetSize(rcExtent.Width(), rcExtent.Height());
+ 			} else {
+@@ -258,7 +188,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 			while (isspace(*pszCol2))
+ 				++pszCol2;
+ 			if (*pszCol2) {
+-				if (hTheme && bUseEmbeddedThemeFonts) {
++				if (hTheme) {
+ 					::GetThemeTextExtent(hTheme, *pdc, TTP_STANDARD, TTSS_NORMAL, pszCol2, (int)(((LPCWSTR)strLine + strLine.GetLength()) - pszCol2), m_dwCol2DrawTextFlags, &rcBounding, &rcExtent);
+ 					siz.SetSize(rcExtent.Width(), rcExtent.Height());
+ 				} else
+@@ -268,7 +198,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 			}
+ 		} else if (bShowFileIcon && iPos <= iCaptionEnd && iPos == strLine.GetLength() + 1) {
+ 			// file name, printed bold on top without any tabbing or desc
+-			if (hTheme && bUseEmbeddedThemeFonts) {
++			if (hTheme) {
+ 				::GetThemeTextExtent(hTheme, *pdc, m_bCol1Bold ? TTP_STANDARDTITLE : TTP_STANDARD, TTSS_NORMAL, strLine, strLine.GetLength(), m_dwCol1DrawTextFlags, &rcBounding, &rcExtent);
+ 				siz.SetSize(rcExtent.Width(),  rcExtent.Height());
+ 			} else {
+@@ -280,7 +210,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 			iMaxSingleLineWidth = max(iMaxSingleLineWidth, siz.cx + iIconDrawingWidth);
+ 			iCaptionHeight += siz.cy + iLineHeightOff;
+ 		} else if (!strLine.IsEmpty() && strLine.Compare(L"<br>") != 0 && strLine.Compare(L"<br_head>") != 0) {
+-			if (hTheme && bUseEmbeddedThemeFonts) {
++			if (hTheme) {
+ 				::GetThemeTextExtent(hTheme, *pdc, TTP_STANDARD, TTSS_NORMAL, strLine, strLine.GetLength(), m_dwCol2DrawTextFlags, &rcBounding, &rcExtent);
+ 				siz.SetSize(rcExtent.Width(), rcExtent.Height());
+ 			} else
+@@ -292,7 +222,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 			else
+ 				sizText.cy += siz.cy + iLineHeightOff;
+ 		} else {
+-			if (hTheme && bUseEmbeddedThemeFonts) {
++			if (hTheme) {
+ 				::GetThemeTextExtent(hTheme, *pdc, TTP_STANDARD, TTSS_NORMAL, L" ", 1, m_dwCol2DrawTextFlags, &rcBounding, &rcExtent);
+ 				siz.SetSize(rcExtent.Width(), rcExtent.Height());
+ 			} else {
+@@ -345,9 +275,8 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 			pen.DeleteObject();
+ 		}
+ 
+-		int iOldBkMode = 0;
+-		if ((hTheme && !bUseEmbeddedThemeFonts) || (hTheme == NULL && iOldBkColor != -1))
+-			iOldBkMode = pdc->SetBkMode(TRANSPARENT);
++		if (iOldBkColor != -1)
++			pdc->SetBkMode(TRANSPARENT);
+ 
+ 		CPoint ptText(pNMCD->nmcd.rc.left, pNMCD->nmcd.rc.top);
+ 
+@@ -363,7 +292,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 			if (iColon >= 0) {
+ 				// don't draw empty <col1> strings (they are still handy to use for skipping the <col1> space)
+ 				if (iColon > 0)
+-					if (hTheme && bUseEmbeddedThemeFonts)
++					if (hTheme)
+ 						::DrawThemeText(hTheme, pdc->m_hDC, m_bCol1Bold ? TTP_STANDARDTITLE : TTP_STANDARD, TTSS_NORMAL, strLine, iColon + 1, m_dwCol1DrawTextFlags, 0, &rcDT);
+ 					else {
+ 						CFont *pOldFont = m_bCol1Bold ? pdc->SelectObject(&m_fontBold) : NULL;
+@@ -378,7 +307,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 				if (*pszCol2) {
+ 					rcDT.left = ptText.x + iMaxCol1Width + iMiddleMargin;
+ 					rcDT.right = rcDT.left + iMaxCol2Width;
+-					if (hTheme && bUseEmbeddedThemeFonts)
++					if (hTheme)
+ 						::DrawThemeText(hTheme, pdc->m_hDC, TTP_STANDARD, TTSS_NORMAL, pszCol2, (int)(((LPCWSTR)strLine + strLine.GetLength()) - pszCol2), m_dwCol2DrawTextFlags, 0, &rcDT);
+ 					else
+ 						pdc->DrawText((CString)pszCol2, (int)(((LPCWSTR)strLine + strLine.GetLength()) - pszCol2), &rcDT, m_dwCol2DrawTextFlags);
+@@ -388,7 +317,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 			} else if (bShowFileIcon && iPos <= iCaptionEnd && iPos == strLine.GetLength() + 1) {
+ 				const CRect rect(ptText.x + iIconDrawingWidth, ptText.y, ptText.x + iMaxSingleLineWidth, ptText.y + iTextHeight);
+ 				// first line on special file icon tab - draw icon and bold filename
+-				if (hTheme && bUseEmbeddedThemeFonts)
++				if (hTheme)
+ 					::DrawThemeText(hTheme, pdc->m_hDC, m_bCol1Bold ? TTP_STANDARDTITLE : TTP_STANDARD, TTSS_NORMAL, strLine, strLine.GetLength(), m_dwCol1DrawTextFlags, 0, rect);
+ 				else {
+ 					CFont *pOldFont = m_bCol1Bold ? pdc->SelectObject(&m_fontBold) : NULL;
+@@ -419,7 +348,7 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 					pdc->SelectObject(pOP);
+ 					pen.DeleteObject();
+ 				} else {
+-					if (hTheme && bUseEmbeddedThemeFonts) {
++					if (hTheme) {
+ 						const RECT rcLine = { ptText.x, ptText.y, 32767, 32767 };
+ 						::DrawThemeText(hTheme, pdc->m_hDC, TTP_STANDARD, TTSS_NORMAL, strLine, strLine.GetLength(), DT_EXPANDTABS | m_dwCol2DrawTextFlags, 0, &rcLine);
+ 						ptText.y += iTextHeight;
+@@ -437,8 +366,6 @@ void CToolTipCtrlX::CustomPaint(LPNMTTCUSTOMDRAW pNMCD)
+ 		}
+ 		if (iOldBkColor != -1)
+ 			pdc->SetBkColor(iOldBkColor);
+-		if (hTheme && !bUseEmbeddedThemeFonts)
+-			pdc->SetBkMode(iOldBkMode);
+ 	}
+ 	if (pOldDCFont)
+ 		pdc->SelectObject(pOldDCFont);
