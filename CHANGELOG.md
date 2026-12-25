@@ -5,13 +5,13 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Disk read errors:** a disk read that fails or never completes stops only the upload it was for; the other uploads go on. In 0.72a a single failed read stopped every upload until eMule was restarted.
 - **Troubled files:** a shared file whose reads fail or take 20 seconds or more is set to Very low upload priority until the user changes it. The time the PC spends asleep during a read does not count. The log names the file, the range and the error. A shared file that cannot be opened is reported in the log as well.
 - **Cancelled reads:** when an upload ends while one of its reads is still pending, the file is not marked as faulty and its priority is not lowered.
-- **Slot handover:** a client that eMule told to stand down is not given an upload slot again while that same connection is still open, unless it asks for one. Meanwhile no other upload is ended in its favour.
+- **Slot handover:** a client that eMule told to stand down is not given an upload slot again while that same connection is still open, unless it asks for one. Meanwhile its score does not end any other upload.
 - **Complete sources:** the count of complete sources for a shared file now includes the first part of the file.
 
 ### Downloads
 
 - **Write failures:** a download whose data cannot be written is paused instead of set to error, and the data already received stays in memory. A full or failing disk pauses every download on it; downloads on other disks go on. With the disk space check on, a full disk is handled as in 0.72a: the downloads are paused for lack of space, and they resume on their own once there is room again only if the minimum free space is 0; otherwise they are resumed by hand.
-- **Resuming:** a download paused by a write failure starts writing again when it is resumed by hand, beginning with the data that could not be written before. Until then it stays paused, also after eMule is restarted: the option that starts the next paused file when another one completes passes over it.
+- **Resuming:** a download paused by a write failure starts writing again when it is resumed by hand, beginning with the data that could not be written before. Until then it stays paused, also after eMule is restarted: the option that starts the next paused file when another one completes passes over it. There are two exceptions: a schedule that resumes a category also resumes the downloads in it paused this way, and a download that already had all of its data tries to complete again when eMule is started.
 - **Periodic flush:** the periodic flush of download data to disk runs in the background, so a slow disk no longer freezes the window.
 - **Completion:** when a download completes, the final hash check starts only after all of its data has reached the disk.
 - **Cancelling during disk work:** a download that is cancelled, or a shared file that is replaced by a new copy, while its data is still being written or read leaves memory only once that work has ended. Before, the disk threads could go on using freed memory, a possible cause of random crashes.
@@ -22,7 +22,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 
 - **Per-file switch:** a complete shared file can be set to PowerShare. Requests for it go ahead of the normal upload queue.
 - **When it is refused:** PowerShare is refused for a file that many others already have complete. It is allowed while some part is seen on at most one of the clients asking for it, or while the complete sources are no more than its parts.
-- **Low priority:** a file whose upload priority is set by hand to Low or Very low is held out of PowerShare until the priority is raised, and the log says so, also when PowerShare is switched on for a file that already has such a priority.
+- **Low priority:** a file whose upload priority is set by hand to Low or Very low is held out of PowerShare until the priority is raised. The log says so, also when PowerShare is switched on for a file that already has such a priority, but not when the priority was set before the download completed.
 - **Keeping the slot:** a PowerShare client keeps its slot while nobody who ranks above ordinary clients is waiting. A LowID client that is not connected no longer holds a slot back.
 - **MorphXT settings:** the PowerShare setting stored by MorphXT in `known.met` is read. The one stored in `part.met` counts from the first start after the download has completed.
 
@@ -34,6 +34,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Firewall bar:** if inbound connections are blocked, a bar at the top of the window offers «Allow», which adds the needed rules with administrator rights, or «Ignore». A block rule limited to some remote addresses is left as it is, so those addresses stay blocked.
 - **Turning the check off:** the check can be turned off in Options > Connection ("Check Windows Firewall", on by default). Turned off, eMule does not read the firewall rules and shows no bar; the change takes effect at once.
 - **Send after close:** a network send that completes after its connection has already closed no longer writes into freed memory. This was a cause of random crashes.
+- **Stalled sends:** a connection through a proxy or a punched UDP path, and the UDP requests to servers, no longer stop sending when the network becomes ready again at the very moment a send has to wait. Before, nothing more could be sent on them.
 - **Short UDP packets:** a UDP packet from a server too short to hold an opcode is no longer read past its end.
 - **IP filter through the buddy:** a firewalled client no longer answers a request that its Kad buddy forwards from a filtered address or a banned client. Before, it replied and updated that client's place in the upload queue.
 - **UDP requests from clients not in the queue:** a client that asks for its place in the upload queue over UDP is now matched by its address as well when its port is not the expected one. Before, the only client waiting in the queue could be mistaken for the sender, and with two or more waiting the log wrongly reported several clients with the same IP.

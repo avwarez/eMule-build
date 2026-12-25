@@ -52,7 +52,6 @@ endif()
 # code taken out, the language resources completed. That branch builds on
 # its own; its history is never rewritten (a newer upstream gets a new
 # branch), so every commit here keeps pointing at a tree that exists.
-# Only the features added to eMule stay as patches, in emule_build/.
 #
 # --ignore-whitespace: these patches are generated against the repository's
 # own bytes (LF line endings), but a Windows checkout with core.autocrlf=true
@@ -65,7 +64,7 @@ endif()
 # filename order; give them a numeric prefix if two of them ever have to
 # touch the same hunk in a defined sequence.
 #
-# The patches in emule_build/ are features, applied on v0.72a-maint in
+# The patches in emule_build/ are applied on v0.72a-maint in
 # sorted filename order. The numeric prefixes keep the bands the commits on
 # v0.72a-maint are named after, so one name means one change wherever it
 # lives:
