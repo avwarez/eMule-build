@@ -20,10 +20,10 @@ index cf964fd..c9dc36e 100644
  
  // 97zp: bAutomatic - not asked for by the user; it passes over the downloads paused by a write error,
 diff --git a/srchybrid/KnownFile.cpp b/srchybrid/KnownFile.cpp
-index d73963a..0663fb7 100644
+index d73963a..e6f12ff 100644
 --- a/srchybrid/KnownFile.cpp
 +++ b/srchybrid/KnownFile.cpp
-@@ -105,14 +105,18 @@ CKnownFile::~CKnownFile()
+@@ -105,6 +105,8 @@ CKnownFile::~CKnownFile()
  
  CTypedPtrList<CPtrList, CKnownFile*> CKnownFile::s_listToDelete;
  
@@ -32,19 +32,15 @@ index d73963a..0663fb7 100644
  // 97zza: the file must be off every list from which a disk thread could get it, so that the
  // number of its uses can only go down
  void CKnownFile::DeleteWhenUnused()
- {
- 	const int nDiskUses = m_nDiskUses;
--	if (nDiskUses <= 0)
-+	if (nDiskUses <= 0) {
-+		AddDebugLogLine(false, _T("DIAG|97zza: \"%s\" is removed from memory at once, no disk operation uses it"), (LPCTSTR)GetFileName()); // 99a
+@@ -113,6 +115,7 @@ void CKnownFile::DeleteWhenUnused()
+ 	if (nDiskUses <= 0)
  		delete this;
--	else {
-+	} else {
+ 	else {
 +		s_mapDiagDelete[this] = ::GetTickCount(); // 99a
  		AddDebugLogLine(false, _T("\"%s\" is removed from memory after the %d disk operations still using it"), (LPCTSTR)GetFileName(), nDiskUses);
  		s_listToDelete.AddTail(this);
  	}
-@@ -126,6 +130,10 @@ void CKnownFile::DeleteUnusedFiles(bool bAll)
+@@ -126,6 +129,10 @@ void CKnownFile::DeleteUnusedFiles(bool bAll)
  		CKnownFile *pFile = s_listToDelete.GetNext(pos);
  		if (bAll || pFile->m_nDiskUses <= 0) {
  			s_listToDelete.RemoveAt(pos2);
@@ -55,27 +51,6 @@ index d73963a..0663fb7 100644
  			delete pFile;
  		}
  	}
-diff --git a/srchybrid/ListenSocket.cpp b/srchybrid/ListenSocket.cpp
-index ec55eeb..c491801 100644
---- a/srchybrid/ListenSocket.cpp
-+++ b/srchybrid/ListenSocket.cpp
-@@ -155,6 +155,7 @@ bool CClientReqSocket::CheckTimeOut()
- 	timeout_timer = curTick;
- 	CString str;
- 	str.Format(_T("Timeout: State:%u (0 = SS_Other, 1 = SS_Half, 2 = SS_Complete)"), m_nOnConnect);
-+	str.AppendFormat(_T(", idle %ld s, limit %lu s"), lIdle / SEC2MS(1), uTimeout / SEC2MS(1)); // 99a
- 	Disconnect(str);
- 	return true;
- }
-@@ -480,6 +481,8 @@ void CClientReqSocket::ProcessPacket(const BYTE *packet, uint32 size, UINT opcod
- 					client->SetCommentDirty();
- 				client->SetUploadFileID(reqfile);
- 				client->SendCommentInfo(reqfile);
-+				if (client->HasSentOutOfPartReqs()) // 99a
-+					AddDebugLogLine(false, _T("DIAG|97zs: told to stand down, it asks for a slot again on the same connection. Client: %s"), (LPCTSTR)client->DbgGetClientInfo());
- 				client->ClearSentOutOfPartReqs(); // 97zs: it does want a slot, see CUploadQueue::FindBestClientInQueue()
- 				theApp.uploadqueue->AddClientToQueue(client);
- 			} else
 diff --git a/srchybrid/PartFile.cpp b/srchybrid/PartFile.cpp
 index 9a74227..6449016 100644
 --- a/srchybrid/PartFile.cpp
