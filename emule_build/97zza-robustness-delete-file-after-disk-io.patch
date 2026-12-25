@@ -1,0 +1,251 @@
+diff --git a/srchybrid/EmuleDlg.cpp b/srchybrid/EmuleDlg.cpp
+index 77d141d..247c90a 100644
+--- a/srchybrid/EmuleDlg.cpp
++++ b/srchybrid/EmuleDlg.cpp
+@@ -1706,6 +1706,7 @@ void CemuleDlg::OnClose()
+ 
+ 	theApp.m_pUploadDiskIOThread->EndThread();
+ 	theApp.m_pPartFileWriteThread->EndThread();
++	CKnownFile::DeleteUnusedFiles(true); // 97zza
+ 
+ 	// saving data & stuff
+ 	theApp.emuledlg->preferenceswnd->m_wndSecurity.DeleteDDB();
+diff --git a/srchybrid/KnownFile.cpp b/srchybrid/KnownFile.cpp
+index d4088b8..d73963a 100644
+--- a/srchybrid/KnownFile.cpp
++++ b/srchybrid/KnownFile.cpp
+@@ -74,6 +74,7 @@ CKnownFile::CKnownFile()
+ 	, nInUse()
+ 	, bCompress()
+ 	, bNoNewReads()
++	, m_nDiskUses()
+ 	, m_timeLastSeen()
+ 	, m_lastPublishTimeKadSrc()
+ 	, m_lastPublishTimeKadNotes()
+@@ -102,6 +103,34 @@ CKnownFile::~CKnownFile()
+ 	delete m_pCollection;
+ }
+ 
++CTypedPtrList<CPtrList, CKnownFile*> CKnownFile::s_listToDelete;
++
++// 97zza: the file must be off every list from which a disk thread could get it, so that the
++// number of its uses can only go down
++void CKnownFile::DeleteWhenUnused()
++{
++	const int nDiskUses = m_nDiskUses;
++	if (nDiskUses <= 0)
++		delete this;
++	else {
++		AddDebugLogLine(false, _T("\"%s\" is removed from memory after the %d disk operations still using it"), (LPCTSTR)GetFileName(), nDiskUses);
++		s_listToDelete.AddTail(this);
++	}
++}
++
++// 97zza: bAll is for the shutdown, when the disk threads have ended
++void CKnownFile::DeleteUnusedFiles(bool bAll)
++{
++	for (POSITION pos = s_listToDelete.GetHeadPosition(); pos != NULL;) {
++		POSITION pos2 = pos;
++		CKnownFile *pFile = s_listToDelete.GetNext(pos);
++		if (bAll || pFile->m_nDiskUses <= 0) {
++			s_listToDelete.RemoveAt(pos2);
++			delete pFile;
++		}
++	}
++}
++
+ #ifdef _DEBUG
+ void CKnownFile::AssertValid() const
+ {
+diff --git a/srchybrid/KnownFile.h b/srchybrid/KnownFile.h
+index 6c69167..89e34e8 100644
+--- a/srchybrid/KnownFile.h
++++ b/srchybrid/KnownFile.h
+@@ -15,6 +15,7 @@
+ //along with this program; if not, write to the Free Software
+ //Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+ #pragma once
++#include <atomic>
+ #include "BarShader.h"
+ #include "StatisticFile.h"
+ #include "ShareableFile.h"
+@@ -155,6 +156,13 @@ public:
+ 	int			nInUse; //count outstanding I/O (reads) to know if the file is in use
+ 	bool		bCompress;
+ 	bool		bNoNewReads; //blocks new overlapped reads
++
++	// 97zza: the disk threads keep a pointer to the file for every read or write that is queued or
++	// under way; a file taken off all lists is deleted only once none of them is left
++	void	AddDiskUse()								{ ++m_nDiskUses; }
++	void	ReleaseDiskUse()							{ --m_nDiskUses; } // the disk thread must not touch the file after this
++	void	DeleteWhenUnused();							// main thread only, instead of 'delete'
++	static void	DeleteUnusedFiles(bool bAll = false);	// main thread only
+ #ifdef _DEBUG
+ 	// Diagnostic Support
+ 	virtual void AssertValid() const;
+@@ -171,6 +179,8 @@ protected:
+ 
+ private:
+ 	static CBarShader s_ShareStatusBar;
++	static CTypedPtrList<CPtrList, CKnownFile*> s_listToDelete; // 97zza: see DeleteWhenUnused()
++	std::atomic<int> m_nDiskUses;
+ 	Kademlia::WordList wordlist;
+ 	time_t	m_timeLastSeen; // we only "see" files when they are in a shared directory
+ 	time_t	m_lastPublishTimeKadSrc;
+@@ -187,4 +197,19 @@ private:
+ 	sint8	m_iPowerShareMode;
+ 	bool	m_bPowerShareAuthorized;
+ 	bool	m_bPowerShareHeldByPriority; // as last logged
++};
++
++// 97zza: counts a use of a file by a disk thread until the end of the scope
++class CFileDiskUse
++{
++public:
++	CFileDiskUse()										: m_pFile() {}
++	~CFileDiskUse()										{ if (m_pFile) m_pFile->ReleaseDiskUse(); }
++	CFileDiskUse(const CFileDiskUse&) = delete;
++	CFileDiskUse& operator=(const CFileDiskUse&) = delete;
++
++	void	Set(CKnownFile *pFile)						{ ASSERT(!m_pFile && pFile); pFile->AddDiskUse(); m_pFile = pFile; }
++
++private:
++	CKnownFile *m_pFile;
+ };
+\ No newline at end of file
+diff --git a/srchybrid/KnownFileList.cpp b/srchybrid/KnownFileList.cpp
+index dcb7915..4a282f7 100644
+--- a/srchybrid/KnownFileList.cpp
++++ b/srchybrid/KnownFileList.cpp
+@@ -327,7 +327,7 @@ bool CKnownFileList::SafeAddKFile(CKnownFile *toadd)
+ 			if (sharedctrl.m_hWnd)
+ 				sharedctrl.RemoveFile(pFileInMap, true);
+ 		}
+-		delete pFileInMap;
++		pFileInMap->DeleteWhenUnused(); // 97zza: uploads may still be reading it
+ 	}
+ 	m_Files_map[key] = toadd;
+ 	if (bRemovedDuplicateSharedFile)
+diff --git a/srchybrid/PartFile.cpp b/srchybrid/PartFile.cpp
+index b3c403e..9a74227 100644
+--- a/srchybrid/PartFile.cpp
++++ b/srchybrid/PartFile.cpp
+@@ -3122,7 +3122,7 @@ void CPartFile::DeletePartFile()
+ 		LogError(LOG_STATUSBAR, sFmt, (LPCTSTR)TMPName);
+ 	}
+ 
+-	delete this;
++	DeleteWhenUnused(); // 97zza: its data may still be on the way to the disk, or being read for uploads
+ }
+ 
+ bool CPartFile::HashSinglePart(UINT partnumber, bool *pbAICHReportedOK)
+@@ -4125,9 +4125,12 @@ void CPartFile::FlushBuffer(bool bForceICH, bool bNoAICH)
+ 					if (!bLocked) {
+ 						bLocked = true;
+ 						pThread->m_lockFlushList.Lock();
+-						if (uAllocate == 1) //an extra byte to allocate
++						if (uAllocate == 1) { //an extra byte to allocate
++							AddDiskUse();
+ 							pThread->m_FlushList.AddHead(ToWrite{ this, new PartFileBufferedData{m_nFileSize, m_nFileSize} });
++						}
+ 					}
++					AddDiskUse(); // 97zza: released by the writing thread, once done with the item
+ 					if (uAllocate == 2 && pos == NULL) //using the last item for allocation
+ 						pThread->m_FlushList.AddHead(ToWrite{this, item});
+ 					else
+diff --git a/srchybrid/PartFile.h b/srchybrid/PartFile.h
+index 4266783..6435032 100644
+--- a/srchybrid/PartFile.h
++++ b/srchybrid/PartFile.h
+@@ -339,7 +339,7 @@ public:
+ 	CFile	m_hpartfile;				// permanent opened handle to avoid write conflicts
+ 	CMutex	m_FileCompleteMutex;		// Lord KiRon - Mutex for file completion
+ 	HANDLE	m_hWrite;					// asynchronous part file writing
+-	int		m_iWrites;					// outstanding I/O counter - read only in the main thread
++	std::atomic<int> m_iWrites;			// outstanding I/O counter - read only in the main thread
+ 	DWORD	m_LastSearchTime;
+ 	DWORD	m_LastSearchTimeKad;
+ 	uint16	src_stats[4];
+diff --git a/srchybrid/PartFileWriteThread.cpp b/srchybrid/PartFileWriteThread.cpp
+index f0fe262..190aad7 100644
+--- a/srchybrid/PartFileWriteThread.cpp
++++ b/srchybrid/PartFileWriteThread.cpp
+@@ -237,6 +237,7 @@ void CPartFileWriteThread::WriteBuffers()
+ 					// it is closed, to be opened again by the next write, only when none is left
+ 					if (pFile->m_iWrites <= 0)
+ 						RemFile(pFile);
++					pFile->ReleaseDiskUse();
+ 					continue;
+ 				}
+ 			}
+@@ -246,6 +247,7 @@ void CPartFileWriteThread::WriteBuffers()
+ 			const DWORD dwError = ::GetLastError();
+ 			theApp.QueueDebugLogLineEx(LOG_ERROR, _T("WriteBuffers error: CPartFile cannot be written"));
+ 			FailWrite(item, dwError);
++			pFile->ReleaseDiskUse();
+ 		}
+ 	}
+ }
+@@ -294,7 +296,11 @@ void CPartFileWriteThread::WriteCompletionRoutine(DWORD dwBytesWritten, DWORD dw
+ 					ASSERT(dwBytesWritten == 1);
+ 					if (pFile->m_hWrite != INVALID_HANDLE_VALUE) {
+ 						::FlushFileBuffers(pFile->m_hWrite);
+-						pFile->m_hpartfile.SetLength(pBuffer->start); //truncate the extra byte
++						// 97zza: with the thread's own handle, m_hpartfile is closed when the download is cancelled
++						FILE_END_OF_FILE_INFO eof;
++						eof.EndOfFile.QuadPart = (LONGLONG)pBuffer->start;
++						if (!::SetFileInformationByHandle(pFile->m_hWrite, FileEndOfFileInfo, &eof, sizeof eof)) //truncate the extra byte
++							theApp.QueueDebugLogLineEx(LOG_WARNING, _T("Download disk I/O: truncating \"%s\" failed, error %lu"), (LPCTSTR)pFile->GetFileName(), ::GetLastError());
+ 					}
+ 					delete pBuffer;
+ 				}
+@@ -307,6 +313,8 @@ void CPartFileWriteThread::WriteCompletionRoutine(DWORD dwBytesWritten, DWORD dw
+ 	} else if (pFile)
+ 		RemFile(pFile);
+ 
++	if (pFile)
++		pFile->ReleaseDiskUse(); // 97zza: last, the main thread may delete the file and its buffers from here on
+ 	delete pOvWrite;
+ }
+ 
+diff --git a/srchybrid/UploadDiskIOThread.cpp b/srchybrid/UploadDiskIOThread.cpp
+index 0b578dd..20befb3 100644
+--- a/srchybrid/UploadDiskIOThread.cpp
++++ b/srchybrid/UploadDiskIOThread.cpp
+@@ -312,6 +312,8 @@ void CUploadDiskIOThread::StartCreateNextBlockPackage(UploadingToClient_Struct *
+ 			CKnownFile *pFile = theApp.sharedfiles->GetFileByID(currentblock->FileID);
+ 			if (pFile == NULL)
+ 				throwCStr(_T("CUploadDiskIOThread::StartCreateNextBlockPackage: shared file not found"));
++			CFileDiskUse fileUse; // 97zza: for this pass only, a read that is started counts its own
++			fileUse.Set(pFile);
+ 			if (pFile->bNoNewReads) //should be moving to incoming
+ 				return;
+ 
+@@ -357,6 +359,7 @@ void CUploadDiskIOThread::StartCreateNextBlockPackage(UploadingToClient_Struct *
+ 				}
+ 			}
+ 			++pFile->nInUse;
++			pFile->AddDiskUse(); // 97zza: released by ReadCompletionRoutine()
+ 			pOverlappedRead->pos = m_listPendingIO.AddTail(pOverlappedRead);
+ 			DEBUG_ONLY(dbgDataReadPending += uTogo);
+ 
+@@ -458,6 +461,7 @@ void CUploadDiskIOThread::ReadCompletionRoutine(DWORD dwRead, const OverlappedRe
+ 	// cleanup
+ 	delete[] pOvRead->pBuffer;
+ 	delete pOvRead;
++	pKnownFile->ReleaseDiskUse(); // 97zza: last, the main thread may delete the file from here on
+ }
+ 
+ bool CUploadDiskIOThread::ShouldCompressBasedOnFilename(const CString &strFileName)
+diff --git a/srchybrid/UploadQueue.cpp b/srchybrid/UploadQueue.cpp
+index 79439c9..668ac30 100644
+--- a/srchybrid/UploadQueue.cpp
++++ b/srchybrid/UploadQueue.cpp
+@@ -307,6 +307,7 @@ void CUploadQueue::Process()
+ 
+ 	if (theApp.m_pUploadDiskIOThread != NULL)
+ 		theApp.m_pUploadDiskIOThread->LowerPriorityOfTroubledFiles(); // 97p
++	CKnownFile::DeleteUnusedFiles(); // 97zza
+ 
+ 	if (ForceNewClient())
+ 		// There's not enough open uploads. Open another one.

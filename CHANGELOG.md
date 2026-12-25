@@ -14,6 +14,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Resuming:** a download paused by a write failure starts writing again when it is resumed by hand, beginning with the data that could not be written before. Until then it stays paused, also after eMule is restarted: the option that starts the next paused file when another one completes passes over it.
 - **Periodic flush:** the periodic flush of download data to disk runs in the background, so a slow disk no longer freezes the window.
 - **Completion:** when a download completes, the final hash check starts only after all of its data has reached the disk.
+- **Cancelling during disk work:** a download that is cancelled, or a shared file that is replaced by a new copy, while its data is still being written or read leaves memory only once that work has ended. Before, the disk threads could go on using freed memory, a possible cause of random crashes.
 - **Reserved names:** a download whose name is a reserved Windows device name (CON, NUL, COM1…) no longer overflows a buffer when it completes.
 
 ### PowerShare
