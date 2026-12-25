@@ -1,0 +1,89 @@
+diff --git a/srchybrid/SharedFileList.cpp b/srchybrid/SharedFileList.cpp
+index 86fdb5f..67f5b27 100644
+--- a/srchybrid/SharedFileList.cpp
++++ b/srchybrid/SharedFileList.cpp
+@@ -41,6 +41,8 @@
+ #include "ImportParts.h"
+ #include "MD5Sum.h"
+ 
++extern UINT g_uMainThreadId; // EmuleDlg.cpp
++
+ #ifdef _DEBUG
+ #define new DEBUG_NEW
+ #undef THIS_FILE
+@@ -1099,6 +1101,8 @@ uint64 CSharedFileList::GetDatasize(uint64 &pbytesLargest) const
+ CKnownFile* CSharedFileList::GetFileByID(const uchar *hash) const
+ {
+ 	if (hash) {
++		// 97zzb: also called by the threads that hash files, which then only compare or test the result
++		CSingleLock listlock(&m_mutWriteList, GetCurrentThreadId() != g_uMainThreadId);
+ 		CKnownFile *found_file;
+ 		if (m_Files_map.Lookup(CCKey(hash), found_file))
+ 			return found_file;
+@@ -1106,6 +1110,18 @@ CKnownFile* CSharedFileList::GetFileByID(const uchar *hash) const
+ 	return NULL;
+ }
+ 
++// 97zzb: the use is counted before the lock is released, so that a file which the main thread
++// takes off the list right after this is not deleted under the caller
++CKnownFile* CSharedFileList::GetFileByID(const uchar *hash, CFileDiskUse &rFileUse) const
++{
++	CSingleLock listlock(&m_mutWriteList, TRUE);
++	CKnownFile *found_file;
++	if (hash == NULL || !m_Files_map.Lookup(CCKey(hash), found_file))
++		return NULL;
++	rFileUse.Set(found_file);
++	return found_file;
++}
++
+ CKnownFile* CSharedFileList::GetFileByIdentifier(const CFileIdentifierBase &rFileIdent, bool bStrict) const
+ {
+ 	CKnownFile *pResult;
+diff --git a/srchybrid/SharedFileList.h b/srchybrid/SharedFileList.h
+index 9305c92..90a1a01 100644
+--- a/srchybrid/SharedFileList.h
++++ b/srchybrid/SharedFileList.h
+@@ -18,6 +18,7 @@
+ #include "MapKey.h"
+ #include "FileIdentifier.h"
+ 
++class CFileDiskUse;
+ class CKnownFileList;
+ class CServerConnect;
+ class CPartFile;
+@@ -77,6 +78,7 @@ public:
+ 	void	CopySharedFileMap(CKnownFilesMap &Files_Map);
+ 
+ 	CKnownFile*	GetFileByID(const uchar *hash) const;
++	CKnownFile*	GetFileByID(const uchar *hash, CFileDiskUse &rFileUse) const; // for the disk threads, see 97zza
+ 	CKnownFile*	GetFileByIdentifier(const CFileIdentifierBase &rFileIdent, bool bStrict = false) const;
+ 	CKnownFile*	GetFileByIndex(INT_PTR index) const; // slow
+ 	CKnownFile*	GetFileNext(POSITION &pos) const;
+@@ -99,7 +101,8 @@ public:
+ 
+ 	bool	GetPopularityRank(const CKnownFile *pFile, uint32 &rnOutSession, uint32 &rnOutTotal) const;
+ 
+-	CCriticalSection m_mutWriteList; // don't acquire other locks while having this one in the main thread or make sure deadlocks are impossible
++	// 97zzb: only the main thread changes m_Files_map, always with this lock; it may read the map without it, any other thread may not
++	mutable CCriticalSection m_mutWriteList; // don't acquire other locks while having this one in the main thread or make sure deadlocks are impossible
+ 	static uint8 GetRealPrio(uint8 in)				{ return (in < 4) ? in + 1 : 0; }
+ 	void	ResetPseudoDirNames()					{ m_mapPseudoDirNames.RemoveAll(); }
+ 
+diff --git a/srchybrid/UploadDiskIOThread.cpp b/srchybrid/UploadDiskIOThread.cpp
+index 20befb3..900d2ec 100644
+--- a/srchybrid/UploadDiskIOThread.cpp
++++ b/srchybrid/UploadDiskIOThread.cpp
+@@ -309,11 +309,10 @@ void CUploadDiskIOThread::StartCreateNextBlockPackage(UploadingToClient_Struct *
+ 				return;
+ 			}
+ 
+-			CKnownFile *pFile = theApp.sharedfiles->GetFileByID(currentblock->FileID);
++			CFileDiskUse fileUse; // 97zza: for this pass only, a read that is started counts its own
++			CKnownFile *pFile = theApp.sharedfiles->GetFileByID(currentblock->FileID, fileUse);
+ 			if (pFile == NULL)
+ 				throwCStr(_T("CUploadDiskIOThread::StartCreateNextBlockPackage: shared file not found"));
+-			CFileDiskUse fileUse; // 97zza: for this pass only, a read that is started counts its own
+-			fileUse.Set(pFile);
+ 			if (pFile->bNoNewReads) //should be moving to incoming
+ 				return;
+ 
