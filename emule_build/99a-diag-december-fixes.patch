@@ -1,0 +1,129 @@
+diff --git a/srchybrid/DownloadQueue.cpp b/srchybrid/DownloadQueue.cpp
+index cf964fd..c9dc36e 100644
+--- a/srchybrid/DownloadQueue.cpp
++++ b/srchybrid/DownloadQueue.cpp
+@@ -238,8 +238,15 @@ void CDownloadQueue::AddSearchToDownload(const CString &link, uint8 paused, int
+ void CDownloadQueue::StartNextFileIfPrefs(int cat)
+ {
+ 	int i = thePrefs.StartNextFile();
+-	if (i)
++	if (i) {
++		// 99a: the downloads that StartNextFile() leaves paused because of 97zp
++		for (POSITION pos = filelist.GetHeadPosition(); pos != NULL;) {
++			const CPartFile *cur_file = filelist.GetNext(pos);
++			if (cur_file->GetStatus() == PS_PAUSED && cur_file->IsPausedOnWriteError())
++				AddDebugLogLine(false, _T("DIAG|97zp: starting the next download, \"%s\" is left out as a write error paused it"), (LPCTSTR)cur_file->GetFileName());
++		}
+ 		StartNextFile((i > 1 ? cat : -1), (i != 3), true);
++	}
+ }
+ 
+ // 97zp: bAutomatic - not asked for by the user; it passes over the downloads paused by a write error,
+diff --git a/srchybrid/ListenSocket.cpp b/srchybrid/ListenSocket.cpp
+index ec55eeb..c491801 100644
+--- a/srchybrid/ListenSocket.cpp
++++ b/srchybrid/ListenSocket.cpp
+@@ -155,6 +155,7 @@ bool CClientReqSocket::CheckTimeOut()
+ 	timeout_timer = curTick;
+ 	CString str;
+ 	str.Format(_T("Timeout: State:%u (0 = SS_Other, 1 = SS_Half, 2 = SS_Complete)"), m_nOnConnect);
++	str.AppendFormat(_T(", idle %ld s, limit %lu s"), lIdle / SEC2MS(1), uTimeout / SEC2MS(1)); // 99a
+ 	Disconnect(str);
+ 	return true;
+ }
+@@ -480,6 +481,8 @@ void CClientReqSocket::ProcessPacket(const BYTE *packet, uint32 size, UINT opcod
+ 					client->SetCommentDirty();
+ 				client->SetUploadFileID(reqfile);
+ 				client->SendCommentInfo(reqfile);
++				if (client->HasSentOutOfPartReqs()) // 99a
++					AddDebugLogLine(false, _T("DIAG|97zs: told to stand down, it asks for a slot again on the same connection. Client: %s"), (LPCTSTR)client->DbgGetClientInfo());
+ 				client->ClearSentOutOfPartReqs(); // 97zs: it does want a slot, see CUploadQueue::FindBestClientInQueue()
+ 				theApp.uploadqueue->AddClientToQueue(client);
+ 			} else
+diff --git a/srchybrid/PartFileWriteThread.cpp b/srchybrid/PartFileWriteThread.cpp
+index f0fe262..af19565 100644
+--- a/srchybrid/PartFileWriteThread.cpp
++++ b/srchybrid/PartFileWriteThread.cpp
+@@ -76,6 +76,8 @@ BOOL CPartFileWriteThread::GetNextCompletion(DWORD &dwWrite, DWORD &dwError, ULO
+ 	const BOOL bWritten = ::GetQueuedCompletionStatus(m_hPort, &dwWrite, &completionKey, (LPOVERLAPPED*)&pCurIO, dwWait);
+ 	if (pCurIO != NULL && pCurIO->pos == NULL) {
+ 		// 97zn: the packet of a write that failed at once, which was dealt with there (see m_listFailedIO)
++		theApp.QueueDebugLogLineEx(LOG_INFO, _T("DIAG|97zn: discarded the packet of a disk write that had failed at once, %lu ms ago")
++			, ::GetTickCount() - pCurIO->dwStart); // 99a: not pFile, the download may be gone
+ 		pCurIO = NULL;
+ 		completionKey = WAKEUP;
+ 		return TRUE;
+diff --git a/srchybrid/ServerConnect.cpp b/srchybrid/ServerConnect.cpp
+index 2d0ee15..daadb75 100644
+--- a/srchybrid/ServerConnect.cpp
++++ b/srchybrid/ServerConnect.cpp
+@@ -426,6 +426,10 @@ void CServerConnect::CheckForTimeout()
+ 			return;
+ 		}
+ 
++		if ((LONG)(curTick - tmpkey) < 0) // 99a
++			AddDebugLogLine(false, _T("DIAG|97zr: the attempt to connect to %s is %lu ms newer than this check and goes on, it is not timed out")
++				, (LPCTSTR)tmpsock->cur_server->GetListName(), tmpkey - curTick);
++
+ 		// 97zr: signed, as an attempt that TryAnotherConnectionRequest() adds below may come up in this same
+ 		// loop, with a time after curTick
+ 		if ((LONG)(curTick - tmpkey) >= (LONG)dwServerConnectTimeout) {
+diff --git a/srchybrid/UploadDiskIOThread.cpp b/srchybrid/UploadDiskIOThread.cpp
+index 0b578dd..08b1b9b 100644
+--- a/srchybrid/UploadDiskIOThread.cpp
++++ b/srchybrid/UploadDiskIOThread.cpp
+@@ -60,6 +60,8 @@ BOOL CUploadDiskIOThread::GetNextCompletion(DWORD &dwRead, ULONG_PTR &completion
+ 	const BOOL bRead = ::GetQueuedCompletionStatus(m_hPort, &dwRead, &completionKey, (LPOVERLAPPED*)&pCurIO, dwWait);
+ 	if (pCurIO != NULL && pCurIO->pos == NULL) {
+ 		// 97zn: the packet of a read that failed at once, which was dealt with there (see m_listFailedIO)
++		theApp.QueueDebugLogLineEx(LOG_INFO, _T("DIAG|97zn: discarded the packet of a disk read that had failed at once, %I64u-%I64u")
++			, pCurIO->uStartOffset, pCurIO->uEndOffset); // 99a: not pFile, the file may be gone
+ 		pCurIO = NULL;
+ 		completionKey = WAKEUP;
+ 		return TRUE;
+diff --git a/srchybrid/UploadQueue.cpp b/srchybrid/UploadQueue.cpp
+index 79439c9..5e78b50 100644
+--- a/srchybrid/UploadQueue.cpp
++++ b/srchybrid/UploadQueue.cpp
+@@ -787,14 +787,21 @@ void CUploadQueue::RemoveFromWaitingQueue(POSITION pos, bool updatewindow)
+ 	todelete->SetUploadState(US_NONE);
+ }
+ 
++static uint32 s_uDiagStoodDownScore; // 99a: the best score among the clients that 97zt passes over
++
+ void CUploadQueue::UpdateMaxClientScore()
+ {
+ 	m_imaxscore = 0;
++	s_uDiagStoodDownScore = 0; // 99a
+ 	for (POSITION pos = waitinglist.GetHeadPosition(); pos != NULL;) {
+ 		const CUpDownClient *cur_client = waitinglist.GetNext(pos);
+ 		// 97zt: this one cannot take a slot (see FindBestClientInQueue()), so no upload has to end for it
+-		if (cur_client->HasSentOutOfPartReqs())
++		if (cur_client->HasSentOutOfPartReqs()) {
++			const uint32 uStoodDown = cur_client->GetScore(true, false); // 99a
++			if (uStoodDown > s_uDiagStoodDownScore)
++				s_uDiagStoodDownScore = uStoodDown;
+ 			continue;
++		}
+ 		uint32 score = cur_client->GetScore(true, false);
+ 		if (score > m_imaxscore)
+ 			m_imaxscore = score;
+@@ -879,6 +886,18 @@ bool CUploadQueue::CheckForTimeOver(CUpDownClient *client)
+ 			return true;
+ 		}
+ 
++		// 99a: this upload would end below for a client that cannot take the slot, were it not for 97zt
++		if (s_uDiagStoodDownScore > GetMaxClientScore()) {
++			static DWORD s_dwDiagNext = ::GetTickCount();
++			const DWORD curTick = ::GetTickCount();
++			const uint32 uScore = client->GetScore(true, true);
++			if (uScore >= GetMaxClientScore() && uScore < s_uDiagStoodDownScore && (LONG)(curTick - s_dwDiagNext) >= 0) {
++				s_dwDiagNext = curTick + SEC2MS(6); // as often as an upload may end due to score
++				AddDebugLogLine(false, _T("DIAG|97zt: upload kept, only a client told to stand down has a higher score (%u against %u) Client: %s")
++					, s_uDiagStoodDownScore, uScore, (LPCTSTR)client->DbgGetClientInfo());
++			}
++		}
++
+ 		// Check if another client has a higher score than the current client
+ 		if (client->GetScore(true, true) < GetMaxClientScore()) {
+ 			const DWORD curTick = ::GetTickCount();
