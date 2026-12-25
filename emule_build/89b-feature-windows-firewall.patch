@@ -1112,8 +1112,7 @@ index e1c5703..3a62acf 100644
  		SetDlgItemInt(IDC_MAXCON, thePrefs.maxconnections);
  		SetDlgItemInt(IDC_MAXSOURCEPERFILE, (thePrefs.maxsourceperfile == 0xffff ? 0 : thePrefs.maxsourceperfile));
  
-@@ -313,6 +316,17 @@ BOOL CPPgConnection::OnApply()
- 	}
+@@ -314,5 +317,16 @@ BOOL CPPgConnection::OnApply()
  	thePrefs.maxconnections = tempcon;
  
 +	// at once: the check starts, or stops and takes the firewall bar away
