@@ -83,9 +83,20 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Names in the log:** a server name, a download name or the path of the web interface template that contains a percent sign is written to the log as it is.
 - **Client credits:** a record of `clients.met` whose key is longer than 80 bytes is left out when the file is read, instead of being copied past the end of its buffer.
 - **Kad searches:** a Kad search that fails while starting is removed cleanly.
+- **Shared files list:** the threads that read files from disk no longer look up a shared file while the list is being changed, a possible cause of random crashes.
+- **Log:** the parts of eMule that add a line to the log no longer wait while the earlier lines are being written.
 - **Ignored errors:** errors that were silently ignored are now written to the debug log.
 - **ARM64 safety:** on ARM64, values shared between threads and data read from network packets at odd addresses are handled safely.
 - **Packet logging:** detailed packet logging no longer reads past the end of a short packet.
+
+### Security
+
+- **Exploit protection:** eMule and the libraries in it are built with Control Flow Guard, and on x64 and Win32 eMule is marked compatible with the CET shadow stack.
+- **Exception handling:** on x64, the points where eMule goes on after an exception are checked too (EH Continuation Guard), which completes the CET shadow stack.
+- **Stricter checks:** eMule and its libraries are built with the additional security checks of the compiler (`/sdl`) and with the bounds checks of the C++ standard library.
+- **DLL loading:** the system DLLs are loaded from the system folder only. The language DLLs, `unrar.dll` (`unrar64.dll` on 64-bit) and `MediaInfo.dll` are loaded from the folder of eMule only: a MediaInfo installed elsewhere is no longer used, unless its DLL is copied next to `emule.exe`. Unless eMule itself runs from a network share, DLLs on network paths are refused.
+- **Memory:** on Windows 10 version 2004 or later, eMule uses the segment heap, which is more resistant to memory corruption.
+- **Fonts:** only the fonts in the system font folder are used, not those installed for one user only.
 
 ### Windows and Wine
 
@@ -102,10 +113,6 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 ### Build
 
 - **Toolchain:** built with C++23, Mbed TLS 4 and the current Windows SDK. Native ARM64 build.
-- **Exploit protection:** eMule and the libraries in it are built with Control Flow Guard, and on x64 and Win32 eMule is marked compatible with the CET shadow stack.
-- **Stricter checks:** eMule and its libraries are built with the additional security checks of the compiler (`/sdl`) and with the bounds checks of the C++ standard library.
-- **DLL loading:** the system DLLs are loaded from the system folder only. The language DLLs, `unrar.dll` (`unrar64.dll` on 64-bit) and `MediaInfo.dll` are loaded from the folder of eMule only: a MediaInfo installed elsewhere is no longer used, unless its DLL is copied next to `emule.exe`. Unless eMule itself runs from a network share, DLLs on network paths are refused.
-- **Exceptions, memory and fonts:** on x64, the points where eMule goes on after an exception are checked too (EH Continuation Guard, which completes the CET shadow stack). On Windows 10 version 2004 or later, eMule uses the segment heap, which is more resistant to memory corruption. Fonts installed for one user only, or outside the system font folder, are not used.
 - **Warnings:** a large set of compiler warnings fixed: format strings, uninitialized variables, pointer-width casts and others.
 - **Debug symbols:** each build also produces `emule.pdb`, kept with the build output and not shipped in the release zip, so that an address from a running eMule can be traced to its function.
 - **Third-party licenses:** the licenses of the libraries built into eMule (Crypto++, id3lib, KCP, libplum, Mbed TLS, ResizableLib, zlib) are in the `licenses` folder.
