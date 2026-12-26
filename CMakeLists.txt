@@ -130,9 +130,21 @@ endif()
 # ---------------------------------------------------------------------------
 find_package(Git REQUIRED)
 
+# Patches kept in the repository but left out of the build. Take a name off
+# this list to have the patch applied again.
+set(EMULE_SKIPPED_PATCHES
+    emule_build/89n-feature-natd-punch.patch
+)
+
 function(emule_apply_patches _submodule _patch_dir)
     file(GLOB _patches "${CMAKE_SOURCE_DIR}/${_patch_dir}/*.patch")
     list(SORT _patches)
+    foreach(_skipped IN LISTS EMULE_SKIPPED_PATCHES)
+        if("${CMAKE_SOURCE_DIR}/${_skipped}" IN_LIST _patches)
+            list(REMOVE_ITEM _patches "${CMAKE_SOURCE_DIR}/${_skipped}")
+            message(STATUS "${_submodule}: skipping ${_skipped}")
+        endif()
+    endforeach()
     set(_src "${CMAKE_SOURCE_DIR}/${_submodule}")
 
     # Re-configuring a tree that already carries the whole series: undo the

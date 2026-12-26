@@ -34,11 +34,12 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Firewall bar:** if inbound connections are blocked, a bar at the top of the window offers «Allow», which adds the needed rules with administrator rights, or «Ignore». A block rule limited to some remote addresses is left as it is, so those addresses stay blocked.
 - **Turning the check off:** the check can be turned off in Options > Connection ("Check Windows Firewall", on by default). Turned off, eMule does not read the firewall rules and shows no bar; the change takes effect at once.
 - **Send after close:** a network send that completes after its connection has already closed no longer writes into freed memory. This was a cause of random crashes.
-- **Stalled sends:** a connection through a proxy or a punched UDP path, and the UDP requests to servers, no longer stop sending when the network becomes ready again at the very moment a send has to wait. Before, nothing more could be sent on them.
+- **Stalled sends:** a connection through a proxy, and the UDP requests to servers, no longer stop sending when the network becomes ready again at the very moment a send has to wait. Before, nothing more could be sent on them.
 - **Short UDP packets:** a UDP packet from a server too short to hold an opcode is no longer read past its end.
 - **IP filter through the buddy:** a firewalled client no longer answers a request that its Kad buddy forwards from a filtered address or a banned client. Before, it replied and updated that client's place in the upload queue.
 - **UDP requests from clients not in the queue:** a client that asks for its place in the upload queue over UDP is now matched by its address as well when its port is not the expected one. Before, the only client waiting in the queue could be mistaken for the sender, and with two or more waiting the log wrongly reported several clients with the same IP.
 
+<!-- Left out of the build, see EMULE_SKIPPED_PATCHES in CMakeLists.txt
 ### NAT traversal (beta)
 
 - **Downloads between two LowIDs:** two LowID clients logged in to the same eD2K server can now transfer files to each other; in 0.72a a LowID could not reach another LowID at all. They open a direct UDP path through their NATs (hole punching).
@@ -56,6 +57,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Filters:** the IP filter and the list of banned clients apply to the addresses a punch goes to or comes from, as they do to any other connection.
 - **Closing eMule:** the transfers that go through a punched UDP path now end at once on the other side, as TCP connections do, instead of after about 45 seconds of silence.
 - **Limits:** two clients whose NATs both pick a new port for each destination cannot reach each other, nor can a client whose NAT picks ports at random from its whole range. Such a client stays a plain LowID.
+-->
 
 ### Web interface
 
@@ -95,7 +97,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 ### Languages
 
 - **Translations:** wrong strings fixed and missing strings added in the translations.
-- **New strings:** the Windows Firewall bar and the NAT traversal option are translated into 31 of the 35 languages; the other four show them in English.
+- **New strings:** the texts of the Windows Firewall check are translated into 31 of the 35 languages; the other four show them in English.
 
 ### Build
 
