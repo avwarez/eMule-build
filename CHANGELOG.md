@@ -103,6 +103,8 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 
 - **Toolchain:** built with C++23, Mbed TLS 4 and the current Windows SDK. Native ARM64 build.
 - **Exploit protection:** eMule and the libraries in it are built with Control Flow Guard, and on x64 and Win32 eMule is marked compatible with the CET shadow stack.
+- **Stricter checks:** eMule and its libraries are built with the additional security checks of the compiler (`/sdl`) and with the bounds checks of the C++ standard library.
+- **DLL loading:** the system DLLs are loaded from the system folder only. `unrar.dll` and `MediaInfo.dll` given by name are looked for in the folder of eMule and in the system folder, no longer in the current folder or in the PATH. Unless eMule itself runs from a network share, DLLs on network paths are refused.
 - **Warnings:** a large set of compiler warnings fixed: format strings, uninitialized variables, pointer-width casts and others.
 - **Debug symbols:** each build also produces `emule.pdb`, kept with the build output and not shipped in the release zip, so that an address from a running eMule can be traced to its function.
 - **Third-party licenses:** the licenses of the libraries built into eMule (Crypto++, id3lib, KCP, libplum, Mbed TLS, ResizableLib, zlib) are in the `licenses` folder.

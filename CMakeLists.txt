@@ -33,6 +33,10 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # in emule_build/CMakeLists.txt.
 if(MSVC)
     add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/guard:cf>")
+    # /sdl: more stack buffer checks, and a pointer is made invalid once its
+    # memory is deleted. The STL ends the program on an index out of bounds.
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/sdl>")
+    add_compile_definitions("$<$<COMPILE_LANGUAGE:CXX>:_MSVC_STL_HARDENING=1>")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -88,6 +92,7 @@ endif()
 #          PowerShare does to the debug log, and 89g keeps a PowerShare
 #          upload going past the session limit while no other PowerShare
 #          request or friend slot is waiting for the slot.
+#          89h narrows down where DLLs are loaded from.
 #          89n lets two LowIDs on the same eD2K server reach each other
 #          through UDP hole punching, with natd (below) and public STUN
 #          servers; nothing changes towards a HighID, nor between clients

@@ -1,0 +1,39 @@
+diff --git a/srchybrid/Emule.cpp b/srchybrid/Emule.cpp
+index 8a1383e..510695d 100644
+--- a/srchybrid/Emule.cpp
++++ b/srchybrid/Emule.cpp
+@@ -149,6 +149,26 @@ static void InitHeapCorruptionDetection()
+ 	::HeapSetInformation(NULL, HeapEnableTerminationOnCorruption, NULL, 0);
+ }
+ 
++///////////////////////////////////////////////////////////////////////////////
++// DLL loading
++//
++// A DLL given by name only is looked for in the folder of eMule and in the system folder,
++// not in the current folder nor in the PATH.
++//
++static void InitDllLoading()
++{
++	VERIFY(::SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS));
++
++	PROCESS_MITIGATION_IMAGE_LOAD_POLICY policy = {};
++	policy.NoLowMandatoryLabelImages = 1;
++	// When eMule itself runs from a network share, its language DLLs are on that share too
++	TCHAR szPath[MAX_PATH];
++	const DWORD dwLen = ::GetModuleFileName(NULL, szPath, _countof(szPath));
++	if (dwLen > 0 && dwLen < _countof(szPath) && !::PathIsUNC(szPath) && ::PathStripToRoot(szPath))
++		policy.NoRemoteImages = (::GetDriveType(szPath) != DRIVE_REMOTE);
++	::SetProcessMitigationPolicy(ProcessImageLoadPolicy, &policy, sizeof policy);
++}
++
+ 
+ struct SLogItem
+ {
+@@ -207,6 +227,7 @@ CemuleApp::CemuleApp(LPCTSTR lpszAppName)
+ 	InitSafeSEH();
+ #endif
+ 	InitHeapCorruptionDetection();
++	InitDllLoading();
+ 
+ 	// This does not seem to work well with multithreading, although there is no reason why it should not.
+ 	//_set_sbh_threshold(768);
