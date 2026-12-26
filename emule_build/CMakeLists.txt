@@ -227,6 +227,7 @@ target_link_options(emule PRIVATE
     $<$<CONFIG:Debug>:/INCREMENTAL:NO>
     # CET shadow stack compatible: x86 and x64 only, ARM64 has no such flag
     $<$<NOT:$<STREQUAL:${EMULE_PLATFORM_DIR},ARM64>>:/CETCOMPAT>
+    $<$<STREQUAL:${EMULE_PLATFORM_DIR},x64>:/guard:ehcont>
 )
 # WIN32 on add_executable() already implies /SUBSYSTEM:WINDOWS; the explicit one
 # above adds the version. Windows 10 is the minimum eMule is built for, so the

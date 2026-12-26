@@ -37,6 +37,11 @@ if(MSVC)
     # memory is deleted. The STL ends the program on an index out of bounds.
     add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/sdl>")
     add_compile_definitions("$<$<COMPILE_LANGUAGE:CXX>:_MSVC_STL_HARDENING=1>")
+    # EH continuation targets for CET, which exist on x64 only. The link side
+    # is in emule_build/CMakeLists.txt.
+    if(NOT "${CMAKE_VS_PLATFORM_NAME}${CMAKE_GENERATOR_PLATFORM}" MATCHES "Win32|ARM64")
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/guard:ehcont>")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -92,7 +97,8 @@ endif()
 #          PowerShare does to the debug log, and 89g keeps a PowerShare
 #          upload going past the session limit while no other PowerShare
 #          request or friend slot is waiting for the slot.
-#          89h narrows down where DLLs are loaded from.
+#          89h narrows down where DLLs are loaded from. 89i selects the segment
+#          heap and refuses the fonts outside the system folder.
 #          89n lets two LowIDs on the same eD2K server reach each other
 #          through UDP hole punching, with natd (below) and public STUN
 #          servers; nothing changes towards a HighID, nor between clients
