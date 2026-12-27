@@ -1,5 +1,5 @@
 diff --git a/srchybrid/BaseClient.cpp b/srchybrid/BaseClient.cpp
-index 5bcda5b..c2805f7 100644
+index 1b65535..c0a3958 100644
 --- a/srchybrid/BaseClient.cpp
 +++ b/srchybrid/BaseClient.cpp
 @@ -187,6 +187,7 @@ void CUpDownClient::Init()
@@ -11,10 +11,13 @@ index 5bcda5b..c2805f7 100644
  	m_nUpCompleteSourcesCount = 0;
  	md4clr(requpfileid);
 diff --git a/srchybrid/UpdownClient.h b/srchybrid/UpdownClient.h
-index 014a414..b5b7e51 100644
+index ba57c2e..0238014 100644
 --- a/srchybrid/UpdownClient.h
 +++ b/srchybrid/UpdownClient.h
-@@ -233,2 +233,7 @@ public:
+@@ -230,6 +230,11 @@ public:
+ 	UINT			GetUploadDatarate() const						{ return m_nUpDatarate; }
+ 	UINT			GetScore(bool sysvalue, bool isdownloading = false, bool onlybasevalue = false) const;
+ 	bool			IsPowerShareRequest() const;
 +	// A PowerShare client keeps its slot for one more SESSIONMAXTRANS at a time while nobody who
 +	// outranks the ordinary clients waits for it; this counts the stretches added to the session.
 +	UINT			GetPowerShareStretches() const					{ return m_uPowerShareStretches; }
@@ -22,23 +25,29 @@ index 014a414..b5b7e51 100644
 +	bool			IsReadyForUploadSlot() const;
  	void			AddReqBlock(Requested_Block_Struct *reqblock, bool bSignalIOThread);
  	DWORD			GetUpStartTime() const							{ return m_dwUploadTime; }
-@@ -258,4 +263,5 @@ public:
+ 	DWORD			GetUpStartTimeDelay() const						{ return ::GetTickCount() - m_dwUploadTime; }
+@@ -257,6 +262,7 @@ public:
+ 						m_nCurSessionUp = m_nTransferredUp;
  						m_addedPayloadQueueSession = 0;
  						m_nCurQueueSessionPayloadUp = 0;
 +						m_uPowerShareStretches = 0;
  					}
  
-@@ -539,4 +545,5 @@ protected:
+ 	uint64			GetSessionDown() const							{ return m_nTransferredDown - m_nCurSessionDown; }
+@@ -542,6 +548,7 @@ protected:
+ 	uint64		m_nCurSessionDown;
  	uint64		m_nCurQueueSessionPayloadUp;
  	uint64		m_addedPayloadQueueSession;
 +	UINT		m_uPowerShareStretches;
  	DWORD		m_dwUploadTime;
  	DWORD		m_dwLastUpRequest;
+ 	UINT		m_cAsked;
 diff --git a/srchybrid/UploadClient.cpp b/srchybrid/UploadClient.cpp
-index 3f3b6ba..b78d84c 100644
+index df2571d..d507566 100644
 --- a/srchybrid/UploadClient.cpp
 +++ b/srchybrid/UploadClient.cpp
-@@ -247,4 +247,14 @@ bool CUpDownClient::IsPowerShareRequest() const
+@@ -246,6 +246,16 @@ bool CUpDownClient::IsPowerShareRequest() const
+ 	return pReqFile != NULL && pReqFile->IsPowerShared();
  }
  
 +// Whether a slot that frees up now could go to this waiting client. FindBestClientInQueue() passes
@@ -53,11 +62,12 @@ index 3f3b6ba..b78d84c 100644
 +
  bool CUpDownClient::ProcessExtendedInfo(CSafeMemFile &data, CKnownFile *tempreqfile)
  {
+ 	delete[] m_abyUpPartStatus;
 diff --git a/srchybrid/UploadQueue.cpp b/srchybrid/UploadQueue.cpp
-index 903715a..10b7294 100644
+index 3d2d093..317befb 100644
 --- a/srchybrid/UploadQueue.cpp
 +++ b/srchybrid/UploadQueue.cpp
-@@ -780,7 +780,28 @@ void CUploadQueue::UpdateMaxClientScore()
+@@ -801,7 +801,28 @@ void CUploadQueue::UpdateMaxClientScore()
  	}
  }
  
@@ -87,7 +97,7 @@ index 903715a..10b7294 100644
  {
  	//If we have nobody in the queue, do NOT remove the current uploads.
  	//This will save some bandwidth and some unneeded swapping from upload/queue/upload.
-@@ -800,9 +821,33 @@ bool CUploadQueue::CheckForTimeOver(const CUpDownClient *client)
+@@ -821,9 +842,33 @@ bool CUploadQueue::CheckForTimeOver(const CUpDownClient *client)
  
  	if (thePrefs.TransferFullChunks()) {
  		// Allow the client to download a specified amount per session; but keep going if no one needs this slot

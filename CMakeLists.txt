@@ -99,6 +99,8 @@ endif()
 #          request or friend slot is waiting for the slot.
 #          89h narrows down where DLLs are loaded from. 89i selects the segment
 #          heap and refuses the fonts outside the system folder.
+#          89j answers a browser that opens the web interface with http://
+#          while HTTPS is on with a redirect to the same address over https://.
 #          89n lets two LowIDs on the same eD2K server reach each other
 #          through UDP hole punching, with natd (below) and public STUN
 #          servers; nothing changes towards a HighID, nor between clients

@@ -1,5 +1,5 @@
 diff --git a/srchybrid/Emule.cpp b/srchybrid/Emule.cpp
-index 4a08b81..20d7511 100644
+index 29af9c6..8a1383e 100644
 --- a/srchybrid/Emule.cpp
 +++ b/srchybrid/Emule.cpp
 @@ -62,6 +62,7 @@
@@ -10,7 +10,7 @@ index 4a08b81..20d7511 100644
  #include "UploadDiskIOThread.h"
  #include "PartFileWriteThread.h"
  
-@@ -486,6 +487,11 @@ BOOL CemuleApp::InitInstance()
+@@ -421,6 +422,11 @@ BOOL CemuleApp::InitInstance()
  	// UPnP Port forwarding
  	m_pUPnPFinder = new CUPnPImplWrapper();
  
@@ -26,16 +26,24 @@ diff --git a/srchybrid/Emule.h b/srchybrid/Emule.h
 index 92f25cc..6243994 100644
 --- a/srchybrid/Emule.h
 +++ b/srchybrid/Emule.h
-@@ -50,2 +50,3 @@ class CAbstractFile;
+@@ -47,6 +47,7 @@ class CWebServer;
+ class CAbstractFile;
+ class CUpDownClient;
+ class CUPnPImplWrapper;
 +class CFirewallCheck;
  class CUploadDiskIOThread;
  class CPartFileWriteThread;
-@@ -93,2 +94,3 @@ public:
+ 
+@@ -90,6 +91,7 @@ public:
+ 	CWebServer			*webserver;
+ 	CScheduler			*scheduler;
+ 	CUPnPImplWrapper	*m_pUPnPFinder;
 +	CFirewallCheck		*m_pFirewallCheck;
  	CUploadDiskIOThread	*m_pUploadDiskIOThread;
  	CPartFileWriteThread *m_pPartFileWriteThread;
+ 
 diff --git a/srchybrid/EmuleDlg.cpp b/srchybrid/EmuleDlg.cpp
-index 2c0f81e..2db466a 100644
+index 7b94ee9..0146598 100644
 --- a/srchybrid/EmuleDlg.cpp
 +++ b/srchybrid/EmuleDlg.cpp
 @@ -94,6 +94,8 @@
@@ -47,7 +55,7 @@ index 2c0f81e..2db466a 100644
  #include "ExitBox.h"
  #include "UploadDiskIOThread.h"
  #include "PartFileWriteThread.h"
-@@ -184,6 +186,7 @@ BEGIN_MESSAGE_MAP(CemuleDlg, CTrayDialog)
+@@ -186,6 +188,7 @@ BEGIN_MESSAGE_MAP(CemuleDlg, CTrayDialog)
  
  	// UPnP
  	ON_MESSAGE(UM_UPNP_RESULT, OnUPnPResult)
@@ -55,7 +63,7 @@ index 2c0f81e..2db466a 100644
  
  	///////////////////////////////////////////////////////////////////////////
  	// WM_APP messages
-@@ -240,6 +243,8 @@ CemuleDlg::CemuleDlg(CWnd *pParent /*=NULL*/)
+@@ -243,6 +246,8 @@ CemuleDlg::CemuleDlg(CWnd *pParent /*=NULL*/)
  	, m_hTimer()
  	, m_hUPnPTimeOutTimer()
  	, notifierenabled()
@@ -64,7 +72,7 @@ index 2c0f81e..2db466a 100644
  {
  	g_uMainThreadId = GetCurrentThreadId();
  	SetClientIconList();
-@@ -324,6 +329,7 @@ CemuleDlg::~CemuleDlg()
+@@ -327,6 +332,7 @@ CemuleDlg::~CemuleDlg()
  	//VERIFY(m_SysMenuOptions.DestroyMenu());
  
  	delete m_pDropTarget;
@@ -72,7 +80,7 @@ index 2c0f81e..2db466a 100644
  	delete statusbar;
  	delete toolbar;
  	delete statisticswnd;
-@@ -543,6 +549,9 @@ BOOL CemuleDlg::OnInitDialog()
+@@ -546,6 +552,9 @@ BOOL CemuleDlg::OnInitDialog()
  	ShowPing();
  	searchwnd->UpdateCatTabs();
  
@@ -82,7 +90,7 @@ index 2c0f81e..2db466a 100644
  	///////////////////////////////////////////////////////////////////////////
  	// Restore saved window placement
  	//
-@@ -1210,6 +1219,8 @@ void CemuleDlg::OnSize(UINT nType, int cx, int cy)
+@@ -1215,6 +1224,8 @@ void CemuleDlg::OnSize(UINT nType, int cx, int cy)
  {
  	CTrayDialog::OnSize(nType, cx, cy);
  	SetStatusBarPartsSize();
@@ -91,7 +99,7 @@ index 2c0f81e..2db466a 100644
  	// we might receive this message during shutdown -> bad
  	if (transferwnd != NULL && !theApp.IsClosing())
  		transferwnd->VerifyCatTabSize();
-@@ -1747,6 +1758,7 @@ void CemuleDlg::OnClose()
+@@ -1755,6 +1766,7 @@ void CemuleDlg::OnClose()
  	delete theApp.uploadBandwidthThrottler;	theApp.uploadBandwidthThrottler = NULL;
  	delete theApp.lastCommonRouteFinder;	theApp.lastCommonRouteFinder = NULL;
  	delete theApp.m_pUPnPFinder;			theApp.m_pUPnPFinder = NULL;
@@ -99,7 +107,7 @@ index 2c0f81e..2db466a 100644
  	delete theApp.m_pUploadDiskIOThread;	theApp.m_pUploadDiskIOThread = NULL;
  	delete theApp.m_pPartFileWriteThread;	theApp.m_pPartFileWriteThread = NULL;
  
-@@ -3775,4 +3787,72 @@ void CemuleDlg::SetTaskbarIconColor()
+@@ -3793,4 +3805,72 @@ void CemuleDlg::SetTaskbarIconColor()
  	bBrightTaskbarIconSpeed = iBrightness < 132;
  	DebugLog(_T("Taskbar Notifier Color: R:%u G:%u B:%u, Brightness: %u, Transparent: %s"), iRed, iGreen, iBlue, iBrightness, bTransparent ? _T("Yes") : _T("No"));
  	thePrefs.SetStatsColor(11, ((bBrightTaskbarIconSpeed || bTransparent) ? RGB(255, 255, 255) : RGB(0, 0, 0)));
@@ -175,7 +183,7 @@ index 2c0f81e..2db466a 100644
 +	rcPages.top += iHeight;
 +}
 diff --git a/srchybrid/EmuleDlg.h b/srchybrid/EmuleDlg.h
-index 09fd49e..eba5ed1 100644
+index 2c8dc9d..4b2caf4 100644
 --- a/srchybrid/EmuleDlg.h
 +++ b/srchybrid/EmuleDlg.h
 @@ -29,6 +29,7 @@ namespace Kademlia
@@ -1085,7 +1093,7 @@ index 86434a3..2ff4648 100644
  		CWnd **wnds = theApp.emuledlg->toolbarWnds;
  		for (int i = (int)_countof(theApp.emuledlg->toolbarWnds); --i >= 0; ++wnds) {
 diff --git a/srchybrid/PPgConnection.cpp b/srchybrid/PPgConnection.cpp
-index e1c5703..3a62acf 100644
+index ed5021e..80bffc7 100644
 --- a/srchybrid/PPgConnection.cpp
 +++ b/srchybrid/PPgConnection.cpp
 @@ -31,6 +31,7 @@
@@ -1096,7 +1104,7 @@ index e1c5703..3a62acf 100644
  
  #ifdef _DEBUG
  #define new DEBUG_NEW
-@@ -46,6 +47,7 @@ BEGIN_MESSAGE_MAP(CPPgConnection, CPropertyPage)
+@@ -48,6 +49,7 @@ BEGIN_MESSAGE_MAP(CPPgConnection, CPropertyPage)
  	ON_EN_CHANGE(IDC_DOWNLOAD_CAP, OnSettingsChange)
  	ON_EN_CHANGE(IDC_UPLOAD_CAP, OnSettingsChange)
  	ON_BN_CLICKED(IDC_UDPDISABLE, OnEnChangeUDPDisable)
@@ -1104,7 +1112,7 @@ index e1c5703..3a62acf 100644
  	ON_EN_CHANGE(IDC_UDPPORT, OnSettingsChange)
  	ON_EN_CHANGE(IDC_PORT, OnSettingsChange)
  	ON_EN_KILLFOCUS(IDC_UDPPORT, OnEnKillFocusUDP)
-@@ -181,6 +183,7 @@ void CPPgConnection::LoadSettings()
+@@ -184,6 +186,7 @@ void CPPgConnection::LoadSettings()
  		m_ctlMaxUp.SetPos(up);
  
  		SetDlgItemInt(IDC_PORT, thePrefs.port, FALSE);
@@ -1112,7 +1120,8 @@ index e1c5703..3a62acf 100644
  		SetDlgItemInt(IDC_MAXCON, thePrefs.maxconnections);
  		SetDlgItemInt(IDC_MAXSOURCEPERFILE, (thePrefs.maxsourceperfile == 0xffff ? 0 : thePrefs.maxsourceperfile));
  
-@@ -314,5 +317,16 @@ BOOL CPPgConnection::OnApply()
+@@ -306,6 +309,17 @@ BOOL CPPgConnection::OnApply()
+ 
  	thePrefs.maxconnections = tempcon;
  
 +	// at once: the check starts, or stops and takes the firewall bar away
@@ -1129,7 +1138,7 @@ index e1c5703..3a62acf 100644
  	if (thePrefs.IsUPnPEnabled() != (IsDlgButtonChecked(IDC_PREF_UPNPONSTART) != 0)) {
  		thePrefs.m_bEnableUPnP = !thePrefs.m_bEnableUPnP;
  		if (thePrefs.m_bEnableUPnP)
-@@ -353,6 +367,7 @@ void CPPgConnection::Localize()
+@@ -346,6 +360,7 @@ void CPPgConnection::Localize()
  		SetDlgItemText(IDC_MAXCONLABEL, GetResString(IDS_PW_MAXC));
  		SetDlgItemText(IDC_SHOWOVERHEAD, GetResString(IDS_SHOWOVERHEAD));
  		SetDlgItemText(IDC_CLIENTPORT_FRM, GetResString(IDS_PW_CLIENTPORT));
@@ -1138,15 +1147,20 @@ index e1c5703..3a62acf 100644
  		SetDlgItemText(IDC_AUTOCONNECT, GetResString(IDS_PW_AUTOCON));
  		SetDlgItemText(IDC_RECONN, GetResString(IDS_PW_RECON));
 diff --git a/srchybrid/Preferences.cpp b/srchybrid/Preferences.cpp
-index b843ed7..3fa789e 100644
+index b7aa8b0..f508c44 100644
 --- a/srchybrid/Preferences.cpp
 +++ b/srchybrid/Preferences.cpp
-@@ -464,2 +464,4 @@ uint32	CPreferences::m_dwKadUDPKey;
+@@ -461,6 +461,8 @@ bool	CPreferences::m_bCryptLayerRequired;
+ uint32	CPreferences::m_dwKadUDPKey;
+ uint8	CPreferences::m_byCryptTCPPaddingLength;
+ 
 +bool	CPreferences::m_bFirewallCheck;
 +
  bool	CPreferences::m_bEnableUPnP;
  bool	CPreferences::m_bCloseUPnPOnExit;
-@@ -1813,4 +1815,9 @@ void CPreferences::SavePreferences()
+ int		CPreferences::m_nLastWorkingImpl;
+@@ -1795,6 +1797,11 @@ void CPreferences::SavePreferences()
+ 	ini.WriteString(_T("HTTPSCertificate"), m_sWebHttpsCertificate);
  	ini.WriteString(_T("HTTPSKey"), m_sWebHttpsKey);
  
 +	///////////////////////////////////////////////////////////////////////////
@@ -1156,7 +1170,11 @@ index b843ed7..3fa789e 100644
 +
  	///////////////////////////////////////////////////////////////////////////
  	// Section: "UPnP"
-@@ -2390,2 +2397,7 @@ void CPreferences::LoadPreferences()
+ 	//
+@@ -2370,6 +2377,11 @@ void CPreferences::LoadPreferences()
+ 	m_bCloseUPnPOnExit = ini.GetBool(_T("CloseUPnPOnExit"), true);
+ 	m_nLastWorkingImpl = ini.GetInt(_T("LastWorkingImplementation"), 1 /*UPNP_IMPL_LIBPLUM*/);
+ 
 +	///////////////////////////////////////////////////////////////////////////
 +	// Section: "FirewallCheck"
 +	//
@@ -1164,27 +1182,36 @@ index b843ed7..3fa789e 100644
 +
  	LoadCats();
  	SetLanguage();
+ }
 diff --git a/srchybrid/Preferences.h b/srchybrid/Preferences.h
 index fae426c..9eefd90 100644
 --- a/srchybrid/Preferences.h
 +++ b/srchybrid/Preferences.h
-@@ -629,2 +629,5 @@ public:
+@@ -627,6 +627,9 @@ public:
+ 	static uint8	m_byCryptTCPPaddingLength;
+ 	static uint32   m_dwKadUDPKey;
  
 +	// Windows Firewall
 +	static bool		m_bFirewallCheck;		// whether the inbound ports are checked (CFirewallCheck)
 +
  	// UPnP
-@@ -1381,2 +1384,5 @@ public:
+ 	static bool		m_bEnableUPnP;
+ 	static bool		m_bCloseUPnPOnExit;
+@@ -1379,6 +1382,9 @@ public:
+ 	static uint32	GetKadUDPKey()						{ return m_dwKadUDPKey; }
+ 	static uint8	GetCryptTCPPaddingLength()			{ return m_byCryptTCPPaddingLength; }
  
 +	// Windows Firewall
 +	static bool		IsFirewallCheckEnabled()			{ return m_bFirewallCheck; }
 +
  	// UPnP
+ 	static bool		IsUPnPEnabled()						{ return m_bEnableUPnP; }
+ 	static bool		CloseUPnPOnExit()					{ return m_bCloseUPnPOnExit; }
 diff --git a/srchybrid/Resource.h b/srchybrid/Resource.h
-index aa656c4..0fd2219 100644
+index 08165f2..aefaf28 100644
 --- a/srchybrid/Resource.h
 +++ b/srchybrid/Resource.h
-@@ -1132,6 +1132,10 @@
+@@ -1130,6 +1130,10 @@
  #define IDS_KAD_RECHECKFW               1188
  #define IDS_SHAREDTITLE                 1189
  #define IDS_FIREWALLED                  1190
@@ -1195,7 +1222,7 @@ index aa656c4..0fd2219 100644
  #define IDS_KADEMLIA                    1191
  #define IDS_KADCONTACTLAB               1192
  #define IDS_KADDISTANCE                 1193
-@@ -2321,6 +2325,7 @@
+@@ -2302,6 +2306,7 @@
  #define IDC_UPNPPROGRESS                2988
  #define IDC_UPNPSTATUS                  2989
  #define IDC_PREF_UPNPONSTART            2990
@@ -1217,7 +1244,7 @@ index 2c240b1..c1c4547 100644
  };
 \ No newline at end of file
 diff --git a/srchybrid/emule.rc b/srchybrid/emule.rc
-index 2d128cc..5a88c8f 100644
+index 9b1e5c9..f314530 100644
 --- a/srchybrid/emule.rc
 +++ b/srchybrid/emule.rc
 @@ -351,6 +351,7 @@ BEGIN
@@ -1228,7 +1255,7 @@ index 2d128cc..5a88c8f 100644
      EDITTEXT        IDC_MAXSOURCEPERFILE,11,153,38,12,ES_AUTOHSCROLL | ES_NUMBER
      EDITTEXT        IDC_MAXCON,117,153,38,12,ES_AUTOHSCROLL | ES_NUMBER
      CONTROL         "Autoconnect on startup",IDC_AUTOCONNECT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,4,178,138,10
-@@ -3331,6 +3332,10 @@ BEGIN
+@@ -3318,6 +3319,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Recheck Firewall"
      IDS_SHAREDTITLE         "Shared eD2K|Kad"
      IDS_FIREWALLED          "Firewalled"
@@ -1243,21 +1270,29 @@ diff --git a/srchybrid/emule.vcxproj b/srchybrid/emule.vcxproj
 index b8930e4..d0c45db 100644
 --- a/srchybrid/emule.vcxproj
 +++ b/srchybrid/emule.vcxproj
-@@ -223,2 +223,4 @@
+@@ -220,6 +220,8 @@
+     <ClCompile Include="FileDetailDlgStatistics.cpp" />
+     <ClCompile Include="FileIdentifier.cpp" />
+     <ClCompile Include="FileInfoDialog.cpp" />
 +    <ClCompile Include="FirewallBar.cpp" />
 +    <ClCompile Include="FirewallCheck.cpp" />
      <ClCompile Include="FrameGrabThread.cpp" />
      <ClCompile Include="Friend.cpp" />
-@@ -494,2 +496,4 @@
+     <ClCompile Include="FriendList.cpp" />
+@@ -491,6 +493,8 @@
+     <ClInclude Include="FileDetailDlgStatistics.h" />
+     <ClInclude Include="FileIdentifier.h" />
+     <ClInclude Include="FileInfoDialog.h" />
 +    <ClInclude Include="FirewallBar.h" />
 +    <ClInclude Include="FirewallCheck.h" />
      <ClInclude Include="FrameGrabThread.h" />
      <ClInclude Include="Friend.h" />
+     <ClInclude Include="FriendList.h" />
 diff --git a/srchybrid/lang/ar_AE.rc b/srchybrid/lang/ar_AE.rc
-index 4e4a867..1b6e580 100644
+index d7397c2..8247010 100644
 --- a/srchybrid/lang/ar_AE.rc
 +++ b/srchybrid/lang/ar_AE.rc
-@@ -1523,6 +1523,10 @@ BEGIN
+@@ -1516,6 +1516,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "اعادة فحص الجدار الناري"
      IDS_SHAREDTITLE         "مشترك eD2K|Kad"
      IDS_FIREWALLED          "محمي بجدار ناري"
@@ -1269,10 +1304,10 @@ index 4e4a867..1b6e580 100644
      IDS_KADCONTACTLAB       "اتصالات"
      IDS_KADDISTANCE         "مسافة"
 diff --git a/srchybrid/lang/bg_BG.rc b/srchybrid/lang/bg_BG.rc
-index 98090d7..70cd0a7 100644
+index bcdf8ca..fab4fc3 100644
 --- a/srchybrid/lang/bg_BG.rc
 +++ b/srchybrid/lang/bg_BG.rc
-@@ -1527,6 +1527,10 @@ BEGIN
+@@ -1520,6 +1520,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Провери защ. стена"
      IDS_SHAREDTITLE         "Споделени в eD2K|Kad"
      IDS_FIREWALLED          "Зад защитна стена"
@@ -1284,10 +1319,10 @@ index 98090d7..70cd0a7 100644
      IDS_KADCONTACTLAB       "Контакти"
      IDS_KADDISTANCE         "Отдалеченост"
 diff --git a/srchybrid/lang/ca_ES.rc b/srchybrid/lang/ca_ES.rc
-index d1ae131..f24065a 100644
+index 05d2098..d288afe 100644
 --- a/srchybrid/lang/ca_ES.rc
 +++ b/srchybrid/lang/ca_ES.rc
-@@ -1463,6 +1463,10 @@ BEGIN
+@@ -1461,6 +1461,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Comprovar el Tallafocs"
      IDS_SHAREDTITLE         "Compartit eD2K/KAD"
      IDS_FIREWALLED          "Tallafocs"
@@ -1299,10 +1334,10 @@ index d1ae131..f24065a 100644
      IDS_KADCONTACTLAB       "Contactes"
      IDS_KADDISTANCE         "Distància"
 diff --git a/srchybrid/lang/cz_CZ.rc b/srchybrid/lang/cz_CZ.rc
-index b635e18..73bd910 100644
+index 25829f8..698a01d 100644
 --- a/srchybrid/lang/cz_CZ.rc
 +++ b/srchybrid/lang/cz_CZ.rc
-@@ -1463,6 +1463,10 @@ BEGIN
+@@ -1461,6 +1461,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Překontrolujte firewall"
      IDS_SHAREDTITLE         "Sdílené ED2K|Kad"
      IDS_FIREWALLED          "Za firewallem"
@@ -1314,10 +1349,10 @@ index b635e18..73bd910 100644
      IDS_KADCONTACTLAB       "Kontakty"
      IDS_KADDISTANCE         "Vzdálenost"
 diff --git a/srchybrid/lang/da_DK.rc b/srchybrid/lang/da_DK.rc
-index 5ea1107..48a279d 100644
+index 0167c8d..e1d20ad 100644
 --- a/srchybrid/lang/da_DK.rc
 +++ b/srchybrid/lang/da_DK.rc
-@@ -1477,6 +1477,10 @@ BEGIN
+@@ -1472,6 +1472,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Tjek firewall igen"
      IDS_SHAREDTITLE         "Delt ED2K|Kad"
      IDS_FIREWALLED          "Firewalled"
@@ -1329,10 +1364,10 @@ index 5ea1107..48a279d 100644
      IDS_KADCONTACTLAB       "Kontakter"
      IDS_KADDISTANCE         "Afstand"
 diff --git a/srchybrid/lang/de_DE.rc b/srchybrid/lang/de_DE.rc
-index 60b4454..bc22e78 100644
+index 349d8c7..d15740c 100644
 --- a/srchybrid/lang/de_DE.rc
 +++ b/srchybrid/lang/de_DE.rc
-@@ -1419,6 +1419,10 @@ BEGIN
+@@ -1418,6 +1418,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Firewall neu prüfen"
      IDS_SHAREDTITLE         "Freigegeben eD2K|Kad"
      IDS_FIREWALLED          "Firewalled" //!
@@ -1344,10 +1379,10 @@ index 60b4454..bc22e78 100644
      IDS_KADCONTACTLAB       "Kontakte"
      IDS_KADDISTANCE         "Distanz"
 diff --git a/srchybrid/lang/el_GR.rc b/srchybrid/lang/el_GR.rc
-index 5163c33..31ab098 100644
+index 13920d0..44db41b 100644
 --- a/srchybrid/lang/el_GR.rc
 +++ b/srchybrid/lang/el_GR.rc
-@@ -1430,6 +1430,10 @@ BEGIN
+@@ -1428,6 +1428,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Επανέλεγχος Firewall"
      IDS_SHAREDTITLE         "eD2K|Kad (Κοινόχρηστο)"
      IDS_FIREWALLED          "Firewalled" //!
@@ -1359,10 +1394,10 @@ index 5163c33..31ab098 100644
      IDS_KADCONTACTLAB       "Σύνδεση"
      IDS_KADDISTANCE         "Απόσταση"
 diff --git a/srchybrid/lang/es_ES_T.rc b/srchybrid/lang/es_ES_T.rc
-index 070f0c6..4af4f5f 100644
+index 5a286a1..e86b583 100644
 --- a/srchybrid/lang/es_ES_T.rc
 +++ b/srchybrid/lang/es_ES_T.rc
-@@ -1468,6 +1468,10 @@ BEGIN
+@@ -1466,6 +1466,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Comprobar Cortafuegos"
      IDS_SHAREDTITLE         "Compartido eD2K|Kad"
      IDS_FIREWALLED          "Tras cortafuegos"
@@ -1374,10 +1409,10 @@ index 070f0c6..4af4f5f 100644
      IDS_KADCONTACTLAB       "Contactos"
      IDS_KADDISTANCE         "Distancia"
 diff --git a/srchybrid/lang/fa_IR.rc b/srchybrid/lang/fa_IR.rc
-index ef61c75..2e1a44b 100644
+index 18e080c..ab0ce7f 100644
 --- a/srchybrid/lang/fa_IR.rc
 +++ b/srchybrid/lang/fa_IR.rc
-@@ -1537,6 +1537,10 @@ BEGIN
+@@ -1524,6 +1524,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "چک کردن مجدد ديوار آتش"
      IDS_SHAREDTITLE         "به اشتراک گذاشته شده eD2K|Kad"
      IDS_FIREWALLED          "حفاظت شده توسط ديوار آتش يا فايروال"
@@ -1389,10 +1424,10 @@ index ef61c75..2e1a44b 100644
      IDS_KADCONTACTLAB       "تماس ها"
      IDS_KADDISTANCE         "فاصله"
 diff --git a/srchybrid/lang/fi_FI.rc b/srchybrid/lang/fi_FI.rc
-index 289d9f9..ec3aa9a 100644
+index 14ab362..14560aa 100644
 --- a/srchybrid/lang/fi_FI.rc
 +++ b/srchybrid/lang/fi_FI.rc
-@@ -1538,6 +1538,10 @@ BEGIN
+@@ -1525,6 +1525,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Tarkista palomuurin tila"
      IDS_SHAREDTITLE         "Jaettu eD2K|Kademlia"
      IDS_FIREWALLED          "Palomuurin takana"
@@ -1404,10 +1439,10 @@ index 289d9f9..ec3aa9a 100644
      IDS_KADCONTACTLAB       "Kontaktit"
      IDS_KADDISTANCE         "Etäisyys"
 diff --git a/srchybrid/lang/fr_FR.rc b/srchybrid/lang/fr_FR.rc
-index 3de9b41..5d3017d 100644
+index 0a4e515..7a401b6 100644
 --- a/srchybrid/lang/fr_FR.rc
 +++ b/srchybrid/lang/fr_FR.rc
-@@ -1460,6 +1460,10 @@ BEGIN
+@@ -1458,6 +1458,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Revérifier le pare-feu"
      IDS_SHAREDTITLE         "Partages eD2K|Kad"
      IDS_FIREWALLED          "Derrière un pare-feu"
@@ -1419,10 +1454,10 @@ index 3de9b41..5d3017d 100644
      IDS_KADCONTACTLAB       "Contacts" //!
      IDS_KADDISTANCE         "Distance" //!
 diff --git a/srchybrid/lang/gl_ES.rc b/srchybrid/lang/gl_ES.rc
-index a096daa..a158008 100644
+index 08f2f8d..7549543 100644
 --- a/srchybrid/lang/gl_ES.rc
 +++ b/srchybrid/lang/gl_ES.rc
-@@ -1467,6 +1467,10 @@ BEGIN
+@@ -1465,6 +1465,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Comprobar Cortalumes"
      IDS_SHAREDTITLE         "Compartido ED2K|Kad"
      IDS_FIREWALLED          "Tras un cortalumes"
@@ -1434,10 +1469,10 @@ index a096daa..a158008 100644
      IDS_KADCONTACTLAB       "Contactos"
      IDS_KADDISTANCE         "Distancia"
 diff --git a/srchybrid/lang/he_IL.rc b/srchybrid/lang/he_IL.rc
-index bdaedc6..f4661c8 100644
+index 19ee0e2..dfbdf39 100644
 --- a/srchybrid/lang/he_IL.rc
 +++ b/srchybrid/lang/he_IL.rc
-@@ -1457,6 +1457,10 @@ BEGIN
+@@ -1455,6 +1455,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "בדוק חומת אש מחדש"
      IDS_SHAREDTITLE         "משותף שרת|קדמליה"
      IDS_FIREWALLED          "מאחורי חומת אש"
@@ -1449,10 +1484,10 @@ index bdaedc6..f4661c8 100644
      IDS_KADCONTACTLAB       "אנשי קשר"
      IDS_KADDISTANCE         "מרחק"
 diff --git a/srchybrid/lang/hu_HU.rc b/srchybrid/lang/hu_HU.rc
-index 156411b..15b47ff 100644
+index 72355cf..ab9fc19 100644
 --- a/srchybrid/lang/hu_HU.rc
 +++ b/srchybrid/lang/hu_HU.rc
-@@ -1465,6 +1465,10 @@ BEGIN
+@@ -1463,6 +1463,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Tűzfal újraellenőrzése"
      IDS_SHAREDTITLE         "Megosztott ED2K|Kad"
      IDS_FIREWALLED          "Tűzfal"
@@ -1464,10 +1499,10 @@ index 156411b..15b47ff 100644
      IDS_KADCONTACTLAB       "Személyek"
      IDS_KADDISTANCE         "Távolság"
 diff --git a/srchybrid/lang/it_IT.rc b/srchybrid/lang/it_IT.rc
-index 973aa82..3f5adc6 100644
+index 464b7fb..53a2cae 100644
 --- a/srchybrid/lang/it_IT.rc
 +++ b/srchybrid/lang/it_IT.rc
-@@ -1563,6 +1563,10 @@ BEGIN
+@@ -1550,6 +1550,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Ricontrolla firewall"
      IDS_SHAREDTITLE         "File eD2K | Kad"
      IDS_FIREWALLED          "Dietro firewall"
@@ -1479,10 +1514,10 @@ index 973aa82..3f5adc6 100644
      IDS_KADCONTACTLAB       "Contatti"
      IDS_KADDISTANCE         "Distanza"
 diff --git a/srchybrid/lang/jp_JP.rc b/srchybrid/lang/jp_JP.rc
-index 7bad0a9..e6c61fa 100644
+index f17bc85..8b0e247 100644
 --- a/srchybrid/lang/jp_JP.rc
 +++ b/srchybrid/lang/jp_JP.rc
-@@ -1520,6 +1520,10 @@ BEGIN
+@@ -1513,6 +1513,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "ﾌｧｲｱｰｳｫｰﾙの再確認"
      IDS_SHAREDTITLE         "eD2K|Kadの共有"
      IDS_FIREWALLED          "ファイアーウォール"
@@ -1494,10 +1529,10 @@ index 7bad0a9..e6c61fa 100644
      IDS_KADCONTACTLAB       "接触"
      IDS_KADDISTANCE         "距離"
 diff --git a/srchybrid/lang/ko_KR.rc b/srchybrid/lang/ko_KR.rc
-index 842d3d1..27d961f 100644
+index 278cb71..e392b1b 100644
 --- a/srchybrid/lang/ko_KR.rc
 +++ b/srchybrid/lang/ko_KR.rc
-@@ -1535,6 +1535,10 @@ BEGIN
+@@ -1522,6 +1522,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "방화벽 다시 검사"
      IDS_SHAREDTITLE         "공유된 eD2K|Kad"
      IDS_FIREWALLED          "방화벽 설정됨"
@@ -1509,10 +1544,10 @@ index 842d3d1..27d961f 100644
      IDS_KADCONTACTLAB       "연락처"
      IDS_KADDISTANCE         "거리"
 diff --git a/srchybrid/lang/nb_NO.rc b/srchybrid/lang/nb_NO.rc
-index 75f0e3d..81eb829 100644
+index c837147..93efcf2 100644
 --- a/srchybrid/lang/nb_NO.rc
 +++ b/srchybrid/lang/nb_NO.rc
-@@ -1471,6 +1471,10 @@ BEGIN
+@@ -1466,6 +1466,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Kontroller brannmur"
      IDS_SHAREDTITLE         "Delt ED2K|Kad"
      IDS_FIREWALLED          "Bak brannmur"
@@ -1524,10 +1559,10 @@ index 75f0e3d..81eb829 100644
      IDS_KADCONTACTLAB       "Kontakter"
      IDS_KADDISTANCE         "Distanse"
 diff --git a/srchybrid/lang/nl_NL.rc b/srchybrid/lang/nl_NL.rc
-index 71e8fe3..267afec 100644
+index c4e99c9..57bca28 100644
 --- a/srchybrid/lang/nl_NL.rc
 +++ b/srchybrid/lang/nl_NL.rc
-@@ -1462,6 +1462,10 @@ BEGIN
+@@ -1460,6 +1460,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Firewall hertesten"
      IDS_SHAREDTITLE         "Gedeeld ED2K|Kad"
      IDS_FIREWALLED          "Gefirewalled"
@@ -1539,10 +1574,10 @@ index 71e8fe3..267afec 100644
      IDS_KADCONTACTLAB       "Contacten"
      IDS_KADDISTANCE         "Afstand"
 diff --git a/srchybrid/lang/nn_NO.rc b/srchybrid/lang/nn_NO.rc
-index 974fbb5..1279ab3 100644
+index 2c65ae8..d6d1901 100644
 --- a/srchybrid/lang/nn_NO.rc
 +++ b/srchybrid/lang/nn_NO.rc
-@@ -1438,6 +1438,10 @@ BEGIN
+@@ -1434,6 +1434,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Kontroller brannmur"
      IDS_SHAREDTITLE         "Delt ED2K|Kad"
      IDS_FIREWALLED          "Brannmur er aktiv"
@@ -1554,10 +1589,10 @@ index 974fbb5..1279ab3 100644
      IDS_KADCONTACTLAB       "Kontaktar"
      IDS_KADDISTANCE         "Distanse"
 diff --git a/srchybrid/lang/pl_PL.rc b/srchybrid/lang/pl_PL.rc
-index 6508acf..12ffb76 100644
+index 7ceab07..e44791a 100644
 --- a/srchybrid/lang/pl_PL.rc
 +++ b/srchybrid/lang/pl_PL.rc
-@@ -1541,6 +1541,10 @@ BEGIN
+@@ -1528,6 +1528,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Sprawdź firewall"
      IDS_SHAREDTITLE         "Udostępniane eD2K|Kad"
      IDS_FIREWALLED          "Firewalled" //!
@@ -1569,10 +1604,10 @@ index 6508acf..12ffb76 100644
      IDS_KADCONTACTLAB       "Kontakty"
      IDS_KADDISTANCE         "Dystans"
 diff --git a/srchybrid/lang/pt_BR.rc b/srchybrid/lang/pt_BR.rc
-index a94b369..ec44ca0 100644
+index e52a19b..547ea96 100644
 --- a/srchybrid/lang/pt_BR.rc
 +++ b/srchybrid/lang/pt_BR.rc
-@@ -1444,6 +1444,10 @@ BEGIN
+@@ -1442,6 +1442,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Verificar Firewall"
      IDS_SHAREDTITLE         "eD2K|Kad"
      IDS_FIREWALLED          "Sob Firewall"
@@ -1584,10 +1619,10 @@ index a94b369..ec44ca0 100644
      IDS_KADCONTACTLAB       "Contatos"
      IDS_KADDISTANCE         "Distância"
 diff --git a/srchybrid/lang/pt_PT.rc b/srchybrid/lang/pt_PT.rc
-index 65ac274..138e712 100644
+index e654b0c..c05eba0 100644
 --- a/srchybrid/lang/pt_PT.rc
 +++ b/srchybrid/lang/pt_PT.rc
-@@ -1465,6 +1465,10 @@ BEGIN
+@@ -1463,6 +1463,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Reverificar a Firewall"
      IDS_SHAREDTITLE         "Partilhas ED2K|Kad"
      IDS_FIREWALLED          "Atrás de Firewall"
@@ -1599,10 +1634,10 @@ index 65ac274..138e712 100644
      IDS_KADCONTACTLAB       "Contactos"
      IDS_KADDISTANCE         "Distância"
 diff --git a/srchybrid/lang/ro_RO.rc b/srchybrid/lang/ro_RO.rc
-index 8f5ebf4..961508b 100644
+index fc39786..0f85eae 100644
 --- a/srchybrid/lang/ro_RO.rc
 +++ b/srchybrid/lang/ro_RO.rc
-@@ -1489,6 +1489,10 @@ BEGIN
+@@ -1485,6 +1485,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Reverifică Firewall"
      IDS_SHAREDTITLE         "Share eD2k|Kad"
      IDS_FIREWALLED          "cu Firewall"
@@ -1614,10 +1649,10 @@ index 8f5ebf4..961508b 100644
      IDS_KADCONTACTLAB       "Contacte"
      IDS_KADDISTANCE         "Distanţă"
 diff --git a/srchybrid/lang/ru_RU.rc b/srchybrid/lang/ru_RU.rc
-index cccfe9d..a9cab19 100644
+index fbe0774..e5f4bb5 100644
 --- a/srchybrid/lang/ru_RU.rc
 +++ b/srchybrid/lang/ru_RU.rc
-@@ -1563,6 +1563,10 @@ BEGIN
+@@ -1550,6 +1550,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Проверить файрвол"
      IDS_SHAREDTITLE         "Обмен в eD2K|Kad"
      IDS_FIREWALLED          "Файрвол"
@@ -1629,10 +1664,10 @@ index cccfe9d..a9cab19 100644
      IDS_KADCONTACTLAB       "Контакты"
      IDS_KADDISTANCE         "Дистанция"
 diff --git a/srchybrid/lang/sv_SE.rc b/srchybrid/lang/sv_SE.rc
-index c808967..e1c6fe8 100644
+index d657473..73c91ef 100644
 --- a/srchybrid/lang/sv_SE.rc
 +++ b/srchybrid/lang/sv_SE.rc
-@@ -1459,6 +1459,10 @@ BEGIN
+@@ -1457,6 +1457,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Kontrollera brandvägg"
      IDS_SHAREDTITLE         "Utdelade ED2K|Kad"
      IDS_FIREWALLED          "Bakom brandvägg"
@@ -1644,10 +1679,10 @@ index c808967..e1c6fe8 100644
      IDS_KADCONTACTLAB       "Kontakter"
      IDS_KADDISTANCE         "Distans"
 diff --git a/srchybrid/lang/tr_TR.rc b/srchybrid/lang/tr_TR.rc
-index 1651999..b6a24ad 100644
+index 008cf02..2f9c448 100644
 --- a/srchybrid/lang/tr_TR.rc
 +++ b/srchybrid/lang/tr_TR.rc
-@@ -1486,6 +1486,10 @@ BEGIN
+@@ -1484,6 +1484,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Güvenlik Duvarı Kontrolü"
      IDS_SHAREDTITLE         "ED2K|Kad Paylaşılmış"
      IDS_FIREWALLED          "Güvenlik Duvarı"
@@ -1659,10 +1694,10 @@ index 1651999..b6a24ad 100644
      IDS_KADCONTACTLAB       "Bağlantılar"
      IDS_KADDISTANCE         "Mesafe"
 diff --git a/srchybrid/lang/ua_UA.rc b/srchybrid/lang/ua_UA.rc
-index 0ad202d..01cda11 100644
+index dde80c1..ade7181 100644
 --- a/srchybrid/lang/ua_UA.rc
 +++ b/srchybrid/lang/ua_UA.rc
-@@ -1542,6 +1542,10 @@ BEGIN
+@@ -1535,6 +1535,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Перевірка брандмауера"
      IDS_SHAREDTITLE         "Спільне у eD2K|Kad"
      IDS_FIREWALLED          "Брандмауер"
@@ -1674,10 +1709,10 @@ index 0ad202d..01cda11 100644
      IDS_KADCONTACTLAB       "Контактів"
      IDS_KADDISTANCE         "Відстань"
 diff --git a/srchybrid/lang/vi_VN.rc b/srchybrid/lang/vi_VN.rc
-index 585ecfe..5448194 100644
+index 7550819..cdf7935 100644
 --- a/srchybrid/lang/vi_VN.rc
 +++ b/srchybrid/lang/vi_VN.rc
-@@ -1543,6 +1543,10 @@ BEGIN
+@@ -1536,6 +1536,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "Kiểm tra lại Tường lửa"
      IDS_SHAREDTITLE         "Chia sẻ eD2K|Kad"
      IDS_FIREWALLED          "Tường lửa"
@@ -1689,10 +1724,10 @@ index 585ecfe..5448194 100644
      IDS_KADCONTACTLAB       "Nút"
      IDS_KADDISTANCE         "Khoảng cách"
 diff --git a/srchybrid/lang/zh_CN.rc b/srchybrid/lang/zh_CN.rc
-index bb115f7..d437a92 100644
+index 848c22a..5070336 100644
 --- a/srchybrid/lang/zh_CN.rc
 +++ b/srchybrid/lang/zh_CN.rc
-@@ -1539,6 +1539,10 @@ BEGIN
+@@ -1526,6 +1526,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "重新检查防火墙"
      IDS_SHAREDTITLE         "共享ED2K|Kad"
      IDS_FIREWALLED          "通过防火墙"
@@ -1704,10 +1739,10 @@ index bb115f7..d437a92 100644
      IDS_KADCONTACTLAB       "节点"
      IDS_KADDISTANCE         "距离"
 diff --git a/srchybrid/lang/zh_TW.rc b/srchybrid/lang/zh_TW.rc
-index 5578355..9063145 100644
+index a38b8ba..63906e2 100644
 --- a/srchybrid/lang/zh_TW.rc
 +++ b/srchybrid/lang/zh_TW.rc
-@@ -1437,6 +1437,10 @@ BEGIN
+@@ -1435,6 +1435,10 @@ BEGIN
      IDS_KAD_RECHECKFW       "重新檢查防火牆"
      IDS_SHAREDTITLE         "分享 eD2K|Kad"
      IDS_FIREWALLED          "防火牆內"
