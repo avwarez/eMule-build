@@ -1,0 +1,45 @@
+diff --git a/srchybrid/ListenSocket.cpp b/srchybrid/ListenSocket.cpp
+index 5a37183..ec55eeb 100644
+--- a/srchybrid/ListenSocket.cpp
++++ b/srchybrid/ListenSocket.cpp
+@@ -480,6 +480,7 @@ void CClientReqSocket::ProcessPacket(const BYTE *packet, uint32 size, UINT opcod
+ 					client->SetCommentDirty();
+ 				client->SetUploadFileID(reqfile);
+ 				client->SendCommentInfo(reqfile);
++				client->ClearSentOutOfPartReqs(); // 97zs: it does want a slot, see CUploadQueue::FindBestClientInQueue()
+ 				theApp.uploadqueue->AddClientToQueue(client);
+ 			} else
+ 				client->CheckFailedFileIdReqs(packet);
+diff --git a/srchybrid/UpdownClient.h b/srchybrid/UpdownClient.h
+index db37dc0..5f40699 100644
+--- a/srchybrid/UpdownClient.h
++++ b/srchybrid/UpdownClient.h
+@@ -321,10 +321,10 @@ public:
+ 	void			ClearPendingBlockRequest(const Pending_Block_Struct *pending);
+ 	void			ClearDownloadBlockRequests();
+ 	void			SendOutOfPartReqsAndAddToWaitingQueue();
+-	// True from the moment we told this client to stand down until the connection which
+-	// carried that packet ends. The flag was already kept for exactly that span and had
+-	// no reader; see CUploadQueue::FindBestClientInQueue().
++	// True from the moment we told this client to stand down until it asks for a slot again
++	// or the connection which carried that packet ends; see CUploadQueue::FindBestClientInQueue().
+ 	bool			HasSentOutOfPartReqs() const					{ return m_fSentOutOfPartReqs != 0; }
++	void			ClearSentOutOfPartReqs()						{ m_fSentOutOfPartReqs = 0; }
+ 	UINT			CalculateDownloadRate();
+ 	uint16			GetAvailablePartCount() const;
+ 	bool			SwapToAnotherFile(LPCTSTR reason, bool bIgnoreNoNeeded, bool ignoreSuspensions, bool bRemoveCompletely, CPartFile *toFile = NULL, bool allowSame = true, bool isAboutToAsk = false, bool debug = false); // ZZ:DownloadManager
+diff --git a/srchybrid/UploadQueue.cpp b/srchybrid/UploadQueue.cpp
+index a01a81c..3a51478 100644
+--- a/srchybrid/UploadQueue.cpp
++++ b/srchybrid/UploadQueue.cpp
+@@ -129,8 +129,8 @@ CUpDownClient* CUploadQueue::FindBestClientInQueue()
+ 			//OP_OUTOFPARTREQS: giving it a slot back on that connection is what the comment in
+ 			//SendOutOfPartReqsAndAddToWaitingQueue() warns about, and it does not work - no
+ 			//block request follows and the slot stays empty until the socket times out. The
+-			//flag falls when the connection ends, and from then on this client asks for a slot
+-			//the way every other client on this list did.
++			//flag falls when the client asks for a slot itself (OP_STARTUPLOADREQ) or when the
++			//connection ends; from then on it is treated as every other client on this list.
+ 			if (cur_client->HasSentOutOfPartReqs())
+ 				continue;
+ 			uint32 cur_score = cur_client->GetScore(false);

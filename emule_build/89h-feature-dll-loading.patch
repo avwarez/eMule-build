@@ -1,0 +1,122 @@
+diff --git a/srchybrid/Emule.cpp b/srchybrid/Emule.cpp
+index 394156f..666b5a4 100644
+--- a/srchybrid/Emule.cpp
++++ b/srchybrid/Emule.cpp
+@@ -149,6 +149,26 @@ static void InitHeapCorruptionDetection()
+ 	::HeapSetInformation(NULL, HeapEnableTerminationOnCorruption, NULL, 0);
+ }
+ 
++///////////////////////////////////////////////////////////////////////////////
++// DLL loading
++//
++// A DLL given by name only is looked for in the system folder. The others that eMule uses
++// (languages, UnRAR, MediaInfo) are loaded with their full path, from the folder of eMule.
++//
++static void InitDllLoading()
++{
++	VERIFY(::SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32));
++
++	PROCESS_MITIGATION_IMAGE_LOAD_POLICY policy = {};
++	policy.NoLowMandatoryLabelImages = 1;
++	// When eMule itself runs from a network share, its language DLLs are on that share too
++	TCHAR szPath[MAX_PATH];
++	const DWORD dwLen = ::GetModuleFileName(NULL, szPath, _countof(szPath));
++	if (dwLen > 0 && dwLen < _countof(szPath) && !::PathIsUNC(szPath) && ::PathStripToRoot(szPath))
++		policy.NoRemoteImages = (::GetDriveType(szPath) != DRIVE_REMOTE);
++	::SetProcessMitigationPolicy(ProcessImageLoadPolicy, &policy, sizeof policy);
++}
++
+ 
+ struct SLogItem
+ {
+@@ -207,6 +227,7 @@ CemuleApp::CemuleApp(LPCTSTR lpszAppName)
+ 	InitSafeSEH();
+ #endif
+ 	InitHeapCorruptionDetection();
++	InitDllLoading();
+ 
+ 	// This does not seem to work well with multithreading, although there is no reason why it should not.
+ 	//_set_sbh_threshold(768);
+diff --git a/srchybrid/FileInfoDialog.cpp b/srchybrid/FileInfoDialog.cpp
+index 8d1714a..07e2c0d 100644
+--- a/srchybrid/FileInfoDialog.cpp
++++ b/srchybrid/FileInfoDialog.cpp
+@@ -97,29 +97,7 @@ public:
+ 			CString strPath(thePrefs.GetMediaInfoDllPath());
+ 			if (strPath == _T("<noload>"))
+ 				return false;
+-			m_hLib = ::LoadLibrary(strPath);
+-			if (m_hLib == NULL) {
+-				CRegKey key;
+-				if (key.Open(HKEY_CURRENT_USER, _T("Software\\MediaInfo"), KEY_READ) == ERROR_SUCCESS) {
+-					TCHAR szPath[MAX_PATH];
+-					ULONG ulChars = _countof(szPath);
+-					if (key.QueryStringValue(_T("Path"), szPath, &ulChars) == ERROR_SUCCESS) {
+-						LPTSTR pszResult = ::PathCombine(strPath.GetBuffer(MAX_PATH), szPath, _T("MEDIAINFO.DLL"));
+-						strPath.ReleaseBuffer();
+-						if (pszResult)
+-							m_hLib = ::LoadLibrary(strPath);
+-					}
+-				}
+-			}
+-			if (m_hLib == NULL) {
+-				const CString &strProgramFiles(ShellGetFolderPath(FOLDERID_ProgramFiles));
+-				if (!strProgramFiles.IsEmpty()) {
+-					LPTSTR pszResult = ::PathCombine(strPath.GetBuffer(MAX_PATH), strProgramFiles, _T("MediaInfo\\MEDIAINFO.DLL"));
+-					strPath.ReleaseBuffer();
+-					if (pszResult)
+-						m_hLib = ::LoadLibrary(strPath);
+-				}
+-			}
++			m_hLib = ::LoadLibrary(thePrefs.GetMuleDirectory(EMULE_EXECUTABLEDIR) + ::PathFindFileName(strPath));
+ 
+ 			// Support of very old versions at some point becomes difficult, and even unreasonable.
+ 			// For example, in 2020 it was hard to find MediaInfo v0.4.* and v0.5.* in the net.
+diff --git a/srchybrid/Mdump.cpp b/srchybrid/Mdump.cpp
+index ebc11e9..0548fdc 100644
+--- a/srchybrid/Mdump.cpp
++++ b/srchybrid/Mdump.cpp
+@@ -60,8 +60,7 @@ void CMiniDumper::Enable(LPCTSTR pszAppName, bool bShowErrors, LPCTSTR pszDumpDi
+ }
+ 
+ #define DBGHELP_HINT _T("The required DBGHELP.DLL may be obtained from \"Microsoft Download Center\" as a part of \"User Mode Process Dumper\".\r\n\r\n") \
+-	_T("DBGHELP.DLL should reside in Windows/System32 folder, and also 32-bit DLL in 64-bit OS in Windows/SysWOW64 folder.\r\n") \
+-	_T("Alternatively, DBGHELP.DLL may be copied to eMule executable's folder (DLL and executable must have the same bitness).")
++	_T("DBGHELP.DLL should reside in Windows/System32 folder, and also 32-bit DLL in 64-bit OS in Windows/SysWOW64 folder.")
+ 
+ HMODULE CMiniDumper::GetDebugHelperDll(FARPROC *ppfnMiniDumpWriteDump, bool bShowErrors)
+ {
+diff --git a/srchybrid/Preferences.cpp b/srchybrid/Preferences.cpp
+index f508c44..e49bb0f 100644
+--- a/srchybrid/Preferences.cpp
++++ b/srchybrid/Preferences.cpp
+@@ -2891,7 +2891,7 @@ CString CPreferences::GetDefaultDirectory(EDefaultDirectory eDirectory, bool bCr
+ 		m_astrDefaultDirs[EMULE_TEMPDIR] = strSelectedDataBaseDirectory + _T("Temp\\");
+ 		m_astrDefaultDirs[EMULE_INCOMINGDIR] = strSelectedDataBaseDirectory + _T("Incoming\\");
+ 		m_astrDefaultDirs[EMULE_LOGDIR] = strSelectedConfigBaseDirectory + _T("logs\\");
+-		m_astrDefaultDirs[EMULE_ADDLANGDIR] = strSelectedExpansionBaseDirectory + _T("lang\\");
++		m_astrDefaultDirs[EMULE_ADDLANGDIR] = m_astrDefaultDirs[EMULE_EXECUTABLEDIR] + _T("lang\\"); // the languages are DLLs
+ 		m_astrDefaultDirs[EMULE_INSTLANGDIR] = m_astrDefaultDirs[EMULE_EXECUTABLEDIR] + _T("lang\\");
+ 		m_astrDefaultDirs[EMULE_WEBSERVERDIR] = m_astrDefaultDirs[EMULE_EXECUTABLEDIR] + _T("webserver\\");
+ 		m_astrDefaultDirs[EMULE_SKINDIR] = strSelectedExpansionBaseDirectory + _T("skins\\");
+diff --git a/srchybrid/RARFile.cpp b/srchybrid/RARFile.cpp
+index 5fe4c16..0503965 100644
+--- a/srchybrid/RARFile.cpp
++++ b/srchybrid/RARFile.cpp
+@@ -17,6 +17,7 @@
+ #include "stdafx.h"
+ #include "RARFile.h"
+ #include "Log.h"
++#include "Preferences.h"
+ 
+ #ifdef _DEBUG
+ #define new DEBUG_NEW
+@@ -47,7 +48,7 @@ CRARFile::~CRARFile()
+ bool CRARFile::InitUnRarLib()
+ {
+ 	if (m_hLibUnRar == NULL) {
+-		m_hLibUnRar = ::LoadLibrary(UNRAR_DLL_NAME);
++		m_hLibUnRar = ::LoadLibrary(thePrefs.GetMuleDirectory(EMULE_EXECUTABLEDIR) + UNRAR_DLL_NAME);
+ 		if (m_hLibUnRar) {
+ 			(FARPROC&)m_pfnRAROpenArchiveEx = ::GetProcAddress(m_hLibUnRar, "RAROpenArchiveEx");
+ 			(FARPROC&)m_pfnRARCloseArchive = ::GetProcAddress(m_hLibUnRar, "RARCloseArchive");

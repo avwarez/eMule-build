@@ -220,12 +220,14 @@ target_link_options(emule PRIVATE
     $<$<CONFIG:Release>:/OPT:ICF>                                     # EnableCOMDATFolding=true (Release only)
     $<$<CONFIG:Release>:/DEBUG>                                       # emule.pdb next to emule.exe; /OPT:REF and /OPT:ICF above stay explicit, since /DEBUG alone would turn them off
     /SUBSYSTEM:WINDOWS,10.00
+    /DEPENDENTLOADFLAG:0x800                                          # the DLLs eMule is linked to come from the system folder only
     # Control Flow Guard (the compile side is in the top-level CMakeLists.txt),
     # which does not go with incremental linking, CMake's default in Debug
     /guard:cf
     $<$<CONFIG:Debug>:/INCREMENTAL:NO>
     # CET shadow stack compatible: x86 and x64 only, ARM64 has no such flag
     $<$<NOT:$<STREQUAL:${EMULE_PLATFORM_DIR},ARM64>>:/CETCOMPAT>
+    $<$<STREQUAL:${EMULE_PLATFORM_DIR},x64>:/guard:ehcont>
 )
 # WIN32 on add_executable() already implies /SUBSYSTEM:WINDOWS; the explicit one
 # above adds the version. Windows 10 is the minimum eMule is built for, so the

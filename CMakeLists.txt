@@ -33,6 +33,15 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # in emule_build/CMakeLists.txt.
 if(MSVC)
     add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/guard:cf>")
+    # /sdl: more stack buffer checks, and a pointer is made invalid once its
+    # memory is deleted. The STL ends the program on an index out of bounds.
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/sdl>")
+    add_compile_definitions("$<$<COMPILE_LANGUAGE:CXX>:_MSVC_STL_HARDENING=1>")
+    # EH continuation targets for CET, which exist on x64 only. The link side
+    # is in emule_build/CMakeLists.txt.
+    if(NOT "${CMAKE_VS_PLATFORM_NAME}${CMAKE_GENERATOR_PLATFORM}" MATCHES "Win32|ARM64")
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/guard:ehcont>")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -52,7 +61,6 @@ endif()
 # code taken out, the language resources completed. That branch builds on
 # its own; its history is never rewritten (a newer upstream gets a new
 # branch), so every commit here keeps pointing at a tree that exists.
-# Only the features added to eMule stay as patches, in emule_build/.
 #
 # --ignore-whitespace: these patches are generated against the repository's
 # own bytes (LF line endings), but a Windows checkout with core.autocrlf=true
@@ -65,7 +73,7 @@ endif()
 # filename order; give them a numeric prefix if two of them ever have to
 # touch the same hunk in a defined sequence.
 #
-# The patches in emule_build/ are features, applied on v0.72a-maint in
+# The patches in emule_build/ are applied on v0.72a-maint in
 # sorted filename order. The numeric prefixes keep the bands the commits on
 # v0.72a-maint are named after, so one name means one change wherever it
 # lives:
@@ -89,6 +97,8 @@ endif()
 #          PowerShare does to the debug log, and 89g keeps a PowerShare
 #          upload going past the session limit while no other PowerShare
 #          request or friend slot is waiting for the slot.
+#          89h narrows down where DLLs are loaded from. 89i selects the segment
+#          heap and refuses the fonts outside the system folder.
 #          89n lets two LowIDs on the same eD2K server reach each other
 #          through UDP hole punching, with natd (below) and public STUN
 #          servers; nothing changes towards a HighID, nor between clients
@@ -131,9 +141,21 @@ endif()
 # ---------------------------------------------------------------------------
 find_package(Git REQUIRED)
 
+# Patches kept in the repository but left out of the build. Take a name off
+# this list to have the patch applied again.
+set(EMULE_SKIPPED_PATCHES
+    emule_build/89n-feature-natd-punch.patch
+)
+
 function(emule_apply_patches _submodule _patch_dir)
     file(GLOB _patches "${CMAKE_SOURCE_DIR}/${_patch_dir}/*.patch")
     list(SORT _patches)
+    foreach(_skipped IN LISTS EMULE_SKIPPED_PATCHES)
+        if("${CMAKE_SOURCE_DIR}/${_skipped}" IN_LIST _patches)
+            list(REMOVE_ITEM _patches "${CMAKE_SOURCE_DIR}/${_skipped}")
+            message(STATUS "${_submodule}: skipping ${_skipped}")
+        endif()
+    endforeach()
     set(_src "${CMAKE_SOURCE_DIR}/${_submodule}")
 
     # Re-configuring a tree that already carries the whole series: undo the
@@ -288,7 +310,7 @@ add_subdirectory(zlib)
 target_compile_options(zlibstatic PRIVATE $<$<C_COMPILER_ID:MSVC>:/W3>)
 
 # ---------------------------------------------------------------------------
-# id3lib - git submodule (id3lib/, avwarez/id3lib pinned to v3.9.1),
+# id3lib - git submodule (id3lib/, irwir/id3lib pinned to v3.9.1),
 # built via our own id3lib_build/CMakeLists.txt since the upstream repo ships
 # no CMake support of its own (see that file for why).
 # ---------------------------------------------------------------------------

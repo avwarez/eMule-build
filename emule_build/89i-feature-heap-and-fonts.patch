@@ -1,0 +1,76 @@
+diff --git a/srchybrid/Emule.cpp b/srchybrid/Emule.cpp
+index 666b5a4..fb751e6 100644
+--- a/srchybrid/Emule.cpp
++++ b/srchybrid/Emule.cpp
+@@ -169,6 +169,18 @@ static void InitDllLoading()
+ 	::SetProcessMitigationPolicy(ProcessImageLoadPolicy, &policy, sizeof policy);
+ }
+ 
++///////////////////////////////////////////////////////////////////////////////
++// Font loading
++//
++// Only the fonts in the system font folder are loaded, none from other files or from memory.
++//
++static void InitFontLoading()
++{
++	PROCESS_MITIGATION_FONT_DISABLE_POLICY policy = {};
++	policy.DisableNonSystemFonts = 1;
++	::SetProcessMitigationPolicy(ProcessFontDisablePolicy, &policy, sizeof policy);
++}
++
+ 
+ struct SLogItem
+ {
+@@ -228,6 +240,7 @@ CemuleApp::CemuleApp(LPCTSTR lpszAppName)
+ #endif
+ 	InitHeapCorruptionDetection();
+ 	InitDllLoading();
++	InitFontLoading();
+ 
+ 	// This does not seem to work well with multithreading, although there is no reason why it should not.
+ 	//_set_sbh_threshold(768);
+diff --git a/srchybrid/res/emuleARM64.manifest b/srchybrid/res/emuleARM64.manifest
+index 6da4d83..ef44325 100644
+--- a/srchybrid/res/emuleARM64.manifest
++++ b/srchybrid/res/emuleARM64.manifest
+@@ -20,4 +20,9 @@
+       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+     </application>
+   </compatibility>
++  <application xmlns="urn:schemas-microsoft-com:asm.v3">
++    <windowsSettings>
++      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
++    </windowsSettings>
++  </application>
+ </assembly>
+\ No newline at end of file
+diff --git a/srchybrid/res/emuleWin32.manifest b/srchybrid/res/emuleWin32.manifest
+index 903eae4..33aa9fe 100644
+--- a/srchybrid/res/emuleWin32.manifest
++++ b/srchybrid/res/emuleWin32.manifest
+@@ -20,4 +20,9 @@
+       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+     </application>
+   </compatibility>
++  <application xmlns="urn:schemas-microsoft-com:asm.v3">
++    <windowsSettings>
++      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
++    </windowsSettings>
++  </application>
+ </assembly>
+\ No newline at end of file
+diff --git a/srchybrid/res/emulex64.manifest b/srchybrid/res/emulex64.manifest
+index ea9b4ba..6c54471 100644
+--- a/srchybrid/res/emulex64.manifest
++++ b/srchybrid/res/emulex64.manifest
+@@ -20,4 +20,9 @@
+       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+     </application>
+   </compatibility>
++  <application xmlns="urn:schemas-microsoft-com:asm.v3">
++    <windowsSettings>
++      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
++    </windowsSettings>
++  </application>
+ </assembly>
+\ No newline at end of file
