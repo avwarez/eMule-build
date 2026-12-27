@@ -1,0 +1,452 @@
+diff --git a/srchybrid/ClientList.cpp b/srchybrid/ClientList.cpp
+index f9d3216..00eaee6 100644
+--- a/srchybrid/ClientList.cpp
++++ b/srchybrid/ClientList.cpp
+@@ -47,6 +47,9 @@ static char THIS_FILE[] = __FILE__;
+ #endif
+ 
+ 
++// 89k: how long a LowID client that asked us to be its buddy has to connect
++#define SERVEDBUDDY_CONNECT_TIME	MIN2MS(5)
++
+ CClientList::CClientList()
+ 	: m_pBuddy()
+ 	, m_dwLastBanCleanUp(::GetTickCount())
+@@ -529,10 +532,17 @@ void CClientList::Process()
+ 			break;
+ 		case KS_INCOMING_BUDDY:
+ 			//A firewalled client wants us to be his buddy.
+-			//If we already have a buddy, we set Kad state to KS_NONE and it's removed in the next cycle.
++			//If we serve as many as we may, or it did not connect in time, we set Kad state to KS_NONE
++			//and it's removed in the next cycle.
+ 			//If not, this client will change to KS_CONNECTED_BUDDY when it connects.
+-			if (m_nBuddyStatus == Connected)
+-				cur_client->SetKadState(KS_NONE);
++			{
++				const INT_PTR iServed = FindServedBuddy(cur_client);
++				if (iServed < 0 || !HasRoomForServedBuddy()
++					|| ::GetTickCount() - m_aServedBuddies[iServed].dwSince >= SERVEDBUDDY_CONNECT_TIME)
++				{
++					cur_client->SetKadState(KS_NONE);
++				}
++			}
+ 			break;
+ 		case KS_QUEUED_BUDDY:
+ 			//We are firewalled and want to request this client to be a buddy.
+@@ -563,6 +573,10 @@ void CClientList::Process()
+ 			}
+ 			break;
+ 		case KS_CONNECTED_BUDDY:
++			//A LowID client that we serve is not our buddy.
++			if (ProcessServedBuddy(cur_client))
++				break;
++
+ 			//A potential connected buddy client in the Kad network.
+ 			//We set our flag to Connected to make sure things are still working correctly.
+ 			buddy = Connected;
+@@ -716,6 +730,7 @@ void CClientList::RequestBuddy(const Kademlia::CContact *contact, uint8 byConnec
+ 	else if (pNewClient->GetKadState() != KS_NONE)
+ 		return; // already busy with this client in some way (probably fw stuff), don't mess with it
+ 	//Add client to the lists to be processed.
++	RemoveServedBuddy(pNewClient);
+ 	pNewClient->SetKadPort(contact->GetUDPPort());
+ 	pNewClient->SetKadState(KS_QUEUED_BUDDY);
+ 	byte ID[16];
+@@ -741,6 +756,11 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
+ 	if (theApp.serverconnect->GetLocalIP() == nContactIP && thePrefs.GetPort() == contact->GetTCPPort())
+ 		return false; // don't connect ourself
+ 
++	byte buddy[sizeof(Kademlia::CUInt128)];
++	buddyID.ToByteArray(buddy);
++	if (FindServedBuddyByID(buddy) >= 0)
++		return false; // a client with this ID is connected already, the requests for it go there
++
+ 	//Add client to the lists to be processed.
+ 	CUpDownClient *pNewClient = new CUpDownClient(NULL, contact->GetTCPPort(), contact->GetIPAddress(), 0, 0, false);
+ 	pNewClient->SetKadPort(contact->GetUDPPort());
+@@ -748,15 +768,128 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
+ 	byte ID[sizeof(Kademlia::CUInt128)];
+ 	contact->GetClientID().ToByteArray(ID);
+ 	pNewClient->SetUserHash(ID); //??
+-	buddyID.ToByteArray(ID);
+-	pNewClient->SetBuddyID(ID);
++	pNewClient->SetBuddyID(buddy);
++	m_aServedBuddies.Add(SERVEDBUDDY{pNewClient, ::GetTickCount(), 0, false});
+ 	AddToKadList(pNewClient);
+ 	AddClient(pNewClient);
+ 	return true;
+ }
+ 
++///////////////////////////////////////////////////////////////////////////////
++// 89k: the LowID clients we serve as a Kad buddy, up to MaxServedBuddies at a time. A client that
++// asked for it takes no place until it connects: it asks several nodes and picks one of them.
++
++static bool IsServedNow(const SERVEDBUDDY &served)
++{
++	return served.bConnected && served.pClient->GetKadState() == KS_CONNECTED_BUDDY;
++}
++
++INT_PTR CClientList::FindServedBuddy(const CUpDownClient *pClient) const
++{
++	INT_PTR i = m_aServedBuddies.GetCount();
++	while (--i >= 0 && m_aServedBuddies[i].pClient != pClient);
++	return i;
++}
++
++INT_PTR CClientList::FindServedBuddyByID(const uchar *pucBuddyID) const
++{
++	INT_PTR i = m_aServedBuddies.GetCount();
++	while (--i >= 0) {
++		const SERVEDBUDDY &served = m_aServedBuddies[i];
++		if (IsServedNow(served) && served.pClient->HasValidBuddyID() && md4equ(pucBuddyID, served.pClient->GetBuddyID()))
++			break;
++	}
++	return i;
++}
++
++int CClientList::GetServedBuddyCount() const
++{
++	int iCount = 0;
++	for (INT_PTR i = m_aServedBuddies.GetCount(); --i >= 0;)
++		if (IsServedNow(m_aServedBuddies[i]))
++			++iCount;
++	return iCount;
++}
++
++bool CClientList::HasRoomForServedBuddy() const
++{
++	return GetServedBuddyCount() < thePrefs.GetMaxServedBuddies();
++}
++
++bool CClientList::IsServedBuddy(const CUpDownClient *pClient) const
++{
++	const INT_PTR i = FindServedBuddy(pClient);
++	return i >= 0 && IsServedNow(m_aServedBuddies[i]);
++}
++
++// The connected client that a request for this buddy ID is to be passed on to, which is counted; NULL if none.
++CUpDownClient* CClientList::GetServedBuddyForRequest(const uchar *pucBuddyID)
++{
++	const INT_PTR i = FindServedBuddyByID(pucBuddyID);
++	if (i < 0 || m_aServedBuddies[i].pClient->socket == NULL)
++		return NULL;
++	++m_aServedBuddies[i].nForwarded;
++	return m_aServedBuddies[i].pClient;
++}
++
++// One line for each client, for the network information.
++CString CClientList::GetServedBuddyList() const
++{
++	CString strList;
++	const DWORD curTick = ::GetTickCount();
++	for (INT_PTR i = 0; i < m_aServedBuddies.GetCount(); ++i) {
++		const SERVEDBUDDY &served = m_aServedBuddies[i];
++		const CUpDownClient *pClient = served.pClient;
++		if (IsServedNow(served))
++			strList.AppendFormat(_T("\t%s, %s, %s, %s, %s: %u\r\n")
++				, pClient->GetUserName() ? pClient->GetUserName() : _T("?")
++				, (LPCTSTR)pClient->GetClientSoftVer()
++				, (LPCTSTR)ipstr(pClient->GetConnectIP())
++				, (LPCTSTR)CastSecondsToHM((curTick - served.dwSince) / SEC2MS(1))
++				, (LPCTSTR)GetResString(IDS_SF_REQUESTS)
++				, served.nForwarded);
++	}
++	return strList;
++}
++
++// Called for each client whose state is KS_CONNECTED_BUDDY; false if it is not one that we serve.
++bool CClientList::ProcessServedBuddy(CUpDownClient *pClient)
++{
++	const INT_PTR i = FindServedBuddy(pClient);
++	if (i < 0)
++		return false;
++
++	SERVEDBUDDY &served = m_aServedBuddies[i];
++	if (!Kademlia::CKademlia::IsConnected()
++		|| (Kademlia::CKademlia::IsFirewalled() && Kademlia::CUDPFirewallTester::IsFirewalledUDP(true)) //no request can reach us
++		|| !pClient->HasLowID() //it can be reached without us
++		|| (!served.bConnected && (!HasRoomForServedBuddy() || FindServedBuddyByID(pClient->GetBuddyID()) >= 0)))
++	{
++		//The client is removed from the list in the next cycle.
++		pClient->SetKadState(KS_NONE);
++	} else if (!served.bConnected) {
++		served.bConnected = true;
++		served.dwSince = ::GetTickCount();
++		AddDebugLogLine(false, _T("Kad buddy of a LowID client, %d of %d: %s"), GetServedBuddyCount(), thePrefs.GetMaxServedBuddies(), (LPCTSTR)pClient->DbgGetClientInfo());
++		theApp.emuledlg->serverwnd->UpdateMyInfo();
++	}
++	return true;
++}
++
++void CClientList::RemoveServedBuddy(const CUpDownClient *pClient)
++{
++	const INT_PTR i = FindServedBuddy(pClient);
++	if (i >= 0) {
++		const bool bConnected = m_aServedBuddies[i].bConnected;
++		m_aServedBuddies.RemoveAt(i);
++		if (bConnected && !theApp.IsClosing())
++			theApp.emuledlg->serverwnd->UpdateMyInfo();
++	}
++}
++
+ void CClientList::RemoveFromKadList(CUpDownClient *torem)
+ {
++	RemoveServedBuddy(torem);
+ 	POSITION pos = m_KadList.Find(torem);
+ 	if (pos) {
+ 		if (torem == m_pBuddy) {
+diff --git a/srchybrid/ClientList.h b/srchybrid/ClientList.h
+index 5fee9e5..d1e31a4 100644
+--- a/srchybrid/ClientList.h
++++ b/srchybrid/ClientList.h
+@@ -60,6 +60,15 @@ public:
+ 	uint32				m_cBadRequest;
+ };
+ 
++// 89k: a LowID client we serve as its Kad buddy, or one that asked for it and has yet to connect
++struct SERVEDBUDDY
++{
++	CUpDownClient *pClient;
++	DWORD dwSince;		// when it asked, then when it connected
++	UINT nForwarded;	// requests passed on to it since it connected
++	bool bConnected;
++};
++
+ enum buddyState : uint8
+ {
+ 	Disconnected,
+@@ -124,8 +133,15 @@ public:
+ 	void	AddToKadList(CUpDownClient *toadd);
+ 	bool	DoRequestFirewallCheckUDP(const Kademlia::CContact &contact);
+ 	//bool	DebugDoRequestFirewallCheckUDP(uint32 ip, uint16 port);
++	// the buddy that serves us while we are firewalled
+ 	uint8	GetBuddyStatus() const						{ return m_nBuddyStatus; }
+ 	CUpDownClient* GetBuddy() const						{ return m_pBuddy; }
++	// the LowID clients that we serve as a buddy (89k)
++	int		GetServedBuddyCount() const;
++	bool	HasRoomForServedBuddy() const;
++	bool	IsServedBuddy(const CUpDownClient *pClient) const;
++	CUpDownClient* GetServedBuddyForRequest(const uchar *pucBuddyID);
++	CString	GetServedBuddyList() const;
+ 
+ 	void	AddKadFirewallRequest(uint32 dwIP);
+ 	bool	IsKadFirewallCheckIP(uint32 dwIP) const;
+@@ -152,14 +168,20 @@ public:
+ protected:
+ 	void	CleanUpClientList();
+ 	void	ProcessConnectingClientsList();
++	bool	ProcessServedBuddy(CUpDownClient *pClient);
++	void	RemoveServedBuddy(const CUpDownClient *pClient);
+ 
+ private:
++	INT_PTR	FindServedBuddy(const CUpDownClient *pClient) const;
++	INT_PTR	FindServedBuddyByID(const uchar *pucBuddyID) const;
++
+ 	CUpDownClientPtrList list;
+ 	CUpDownClientPtrList m_KadList;
+ 	CMap<uint32, uint32, DWORD, DWORD> m_bannedList;
+ 	typedef CMap<uint32, uint32, CDeletedClient*, CDeletedClient*> CDeletedClientMap;
+ 	CDeletedClientMap m_trackedClientsMap;
+ 	CUpDownClient *m_pBuddy;
++	CArray<SERVEDBUDDY> m_aServedBuddies;
+ 	CList<IPANDTICS> listFirewallCheckRequests;
+ 	CList<IPANDTICS> listDirectCallbackRequests;
+ 	CList<CONNECTINGCLIENT> m_liConnectingClients;
+diff --git a/srchybrid/ClientUDPSocket.cpp b/srchybrid/ClientUDPSocket.cpp
+index be40420..77f6ab2 100644
+--- a/srchybrid/ClientUDPSocket.cpp
++++ b/srchybrid/ClientUDPSocket.cpp
+@@ -202,23 +202,22 @@ bool CClientUDPSocket::ProcessPacket(const BYTE *packet, UINT size, uint8 opcode
+ 			if (thePrefs.GetDebugClientUDPLevel() > 0)
+ 				DebugRecv("OP_ReaskCallbackUDP", NULL, NULL, ip);
+ 			theStats.AddDownDataOverheadOther(size);
+-			CUpDownClient *buddy = theApp.clientlist->GetBuddy();
++			if (size < 17)
++				break;
++			//The buddy ID tells which of the clients we serve the request is for (89k).
++			CUpDownClient *buddy = theApp.clientlist->GetServedBuddyForRequest(packet);
+ 			if (buddy) {
+-				if (size < 17 || buddy->socket == NULL)
+-					break;
+-				if (md4equ(packet, buddy->GetBuddyID())) {
+-					PokeUInt32(const_cast<BYTE*>(packet) + 10, ip);
+-					PokeUInt16(const_cast<BYTE*>(packet) + 14, port);
+-					Packet *response = new Packet(OP_EMULEPROT);
+-					response->opcode = OP_REASKCALLBACKTCP;
+-					response->pBuffer = new char[size];
+-					memcpy(response->pBuffer, packet + 10, size - 10);
+-					response->size = size - 10;
+-					if (thePrefs.GetDebugClientTCPLevel() > 0)
+-						DebugSend("OP_ReaskCallbackTCP", buddy);
+-					theStats.AddUpDataOverheadFileRequest(response->size);
+-					buddy->SendPacket(response);
+-				}
++				PokeUInt32(const_cast<BYTE*>(packet) + 10, ip);
++				PokeUInt16(const_cast<BYTE*>(packet) + 14, port);
++				Packet *response = new Packet(OP_EMULEPROT);
++				response->opcode = OP_REASKCALLBACKTCP;
++				response->pBuffer = new char[size];
++				memcpy(response->pBuffer, packet + 10, size - 10);
++				response->size = size - 10;
++				if (thePrefs.GetDebugClientTCPLevel() > 0)
++					DebugSend("OP_ReaskCallbackTCP", buddy);
++				theStats.AddUpDataOverheadFileRequest(response->size);
++				buddy->SendPacket(response);
+ 			}
+ 		}
+ 		break;
+diff --git a/srchybrid/ListenSocket.cpp b/srchybrid/ListenSocket.cpp
+index 9fc909b..c344d0b 100644
+--- a/srchybrid/ListenSocket.cpp
++++ b/srchybrid/ListenSocket.cpp
+@@ -1369,10 +1369,11 @@ void CClientReqSocket::ProcessExtPacket(const BYTE *packet, uint32 size, UINT op
+ 				DebugRecv("OP_BuddyPing", client);
+ 			theStats.AddDownDataOverheadOther(uRawSize);
+ 
+-			CUpDownClient *buddy = theApp.clientlist->GetBuddy();
+-			//Check that ping was from our buddy, has version, and not too soon;
++			//Check that ping was from our buddy or from a client we serve as one, has version, and not too soon;
+ 			//ignore otherwise
+-			if (buddy == client && client->GetKadVersion() && client->AllowIncomingBuddyPingPong()) {
++			if ((theApp.clientlist->GetBuddy() == client || theApp.clientlist->IsServedBuddy(client))
++				&& client->GetKadVersion() && client->AllowIncomingBuddyPingPong())
++			{
+ 				if (thePrefs.GetDebugClientTCPLevel() > 0)
+ 					DebugSend("OP_BuddyPong", client);
+ 				Packet *replypacket = new Packet(OP_BUDDYPONG, 0, OP_EMULEPROT);
+diff --git a/srchybrid/NetworkInfoDlg.cpp b/srchybrid/NetworkInfoDlg.cpp
+index ec38d08..68362f6 100644
+--- a/srchybrid/NetworkInfoDlg.cpp
++++ b/srchybrid/NetworkInfoDlg.cpp
+@@ -272,6 +272,15 @@ void CreateNetworkInfo(CRichEditCtrlX &rCtrl, CHARFORMAT &rcfDef, CHARFORMAT &rc
+ 			rCtrl << _T("\r\n");
+ 		}
+ 
++		// the LowID clients we serve as a buddy (89k)
++		const int iServed = theApp.clientlist->GetServedBuddyCount();
++		if (iServed > 0 || (!Kademlia::CKademlia::IsFirewalled() && !Kademlia::CUDPFirewallTester::IsFirewalledUDP(true))) {
++			buffer.Format(_T("%s (%s):\t%d/%d\r\n"), (LPCTSTR)GetResString(IDS_BUDDY), (LPCTSTR)GetResString(IDS_IDLOW), iServed, thePrefs.GetMaxServedBuddies());
++			rCtrl << buffer;
++			if (bFullInfo)
++				rCtrl << theApp.clientlist->GetServedBuddyList();
++		}
++
+ 		if (bFullInfo) {
+ 			CString sKadID;
+ 			Kademlia::CKademlia::GetPrefs()->GetKadID(sKadID);
+diff --git a/srchybrid/Preferences.cpp b/srchybrid/Preferences.cpp
+index e49bb0f..276aa11 100644
+--- a/srchybrid/Preferences.cpp
++++ b/srchybrid/Preferences.cpp
+@@ -399,6 +399,7 @@ bool	CPreferences::m_bUseAutocompl;
+ bool	CPreferences::m_bShowDwlPercentage;
+ bool	CPreferences::m_bRemoveFinishedDownloads;
+ INT_PTR	CPreferences::m_iMaxChatHistory;
++int		CPreferences::m_iMaxServedBuddies;
+ bool	CPreferences::m_bShowActiveDownloadsBold;
+ int		CPreferences::m_iSearchMethod;
+ bool	CPreferences::m_bAdvancedSpamfilter;
+@@ -1656,6 +1657,7 @@ void CPreferences::SavePreferences()
+ 	ini.WriteBool(_T("PreviewPrio"), m_bpreviewprio);
+ 	ini.WriteBool(_T("ManualHighPrio"), m_bManualAddedServersHighPriority);
+ 	ini.WriteBool(_T("FullChunkTransfers"), m_btransferfullchunks);
++	ini.WriteInt(_T("MaxServedBuddies"), m_iMaxServedBuddies);
+ 	ini.WriteBool(_T("ShowOverhead"), m_bshowoverhead);
+ 	ini.WriteBool(_T("VideoPreviewBackupped"), m_bMoviePreviewBackup);
+ 	ini.WriteInt(_T("StartNextFile"), m_istartnextfile);
+@@ -2195,6 +2197,11 @@ void CPreferences::LoadPreferences()
+ 	if (m_iMaxChatHistory < 1)
+ 		m_iMaxChatHistory = 100;
+ 	maxmsgsessions = ini.GetInt(_T("MaxMessageSessions"), 50);
++	m_iMaxServedBuddies = ini.GetInt(_T("MaxServedBuddies"), 4);
++	if (m_iMaxServedBuddies < 1)
++		m_iMaxServedBuddies = 1;
++	else if (m_iMaxServedBuddies > 128)
++		m_iMaxServedBuddies = 128;
+ 	m_bShowActiveDownloadsBold = ini.GetBool(_T("ShowActiveDownloadsBold"), false);
+ 
+ 	m_strTxtEditor = ini.GetString(_T("TxtEditor"), _T("notepad.exe"));
+diff --git a/srchybrid/Preferences.h b/srchybrid/Preferences.h
+index 9eefd90..96269be 100644
+--- a/srchybrid/Preferences.h
++++ b/srchybrid/Preferences.h
+@@ -561,6 +561,7 @@ public:
+ 	static bool		m_bShowDwlPercentage;
+ 	static bool		m_bRemoveFinishedDownloads;
+ 	static INT_PTR	m_iMaxChatHistory;
++	static int		m_iMaxServedBuddies; // LowID clients we serve as a Kad buddy at the same time (89k)
+ 	static bool		m_bShowActiveDownloadsBold;
+ 
+ 	static int		m_iSearchMethod;
+@@ -1262,6 +1263,7 @@ public:
+ 	static bool		GetRemoveFinishedDownloads()		{ return m_bRemoveFinishedDownloads; }
+ 
+ 	static INT_PTR	GetMaxChatHistoryLines()			{ return m_iMaxChatHistory; }
++	static int		GetMaxServedBuddies()				{ return m_iMaxServedBuddies; }
+ 	static bool		GetUseAutocompletion()				{ return m_bUseAutocompl; }
+ 	static bool		GetUseDwlPercentage()				{ return m_bShowDwlPercentage; }
+ 	static void		SetUseDwlPercentage(bool in)		{ m_bShowDwlPercentage = in; }
+diff --git a/srchybrid/kademlia/net/KademliaUDPListener.cpp b/srchybrid/kademlia/net/KademliaUDPListener.cpp
+index 8b0deaf..4cd7c64 100644
+--- a/srchybrid/kademlia/net/KademliaUDPListener.cpp
++++ b/srchybrid/kademlia/net/KademliaUDPListener.cpp
+@@ -1683,8 +1683,8 @@ void CKademliaUDPListener::Process_KADEMLIA_FINDBUDDY_REQ(const byte *pbyPacketD
+ 	if (CKademlia::GetPrefs()->GetFirewalled() || CUDPFirewallTester::IsFirewalledUDP(true) || !CUDPFirewallTester::IsVerified())
+ 		//We are firewalled but somehow we still got this packet. Don't send a response.
+ 		return;
+-	if (theApp.clientlist->GetBuddyStatus() == Connected)
+-		// we already have a buddy
++	if (!theApp.clientlist->HasRoomForServedBuddy())
++		// we already serve as many clients as we may
+ 		return;
+ 
+ 	CSafeMemFile fileIO(pbyPacketData, uLenPacket);
+@@ -1763,19 +1763,18 @@ void CKademliaUDPListener::Process_KADEMLIA_CALLBACK_REQ(const byte *pbyPacketDa
+ 		throw strError;
+ 	}
+ 
+-	CUpDownClient *pBuddy = theApp.clientlist->GetBuddy();
++	CSafeMemFile fileIO(pbyPacketData, uLenPacket);
++	CUInt128 uCheck;
++	fileIO.ReadUInt128(uCheck);
++	//The buddy ID tells which of the clients we serve the request is for (89k).
++	byte ID[sizeof(CUInt128)];
++	uCheck.ToByteArray(ID);
++	CUpDownClient *pBuddy = theApp.clientlist->GetServedBuddyForRequest(ID);
+ 	if (pBuddy != NULL) {
+-		CSafeMemFile fileIO(pbyPacketData, uLenPacket);
+-		CUInt128 uCheck;
+-		fileIO.ReadUInt128(uCheck);
+-		//JOHNTODO: Begin filtering bad buddy ID's.
+-		//CUInt128 bud(pBuddy->GetBuddyID());
+ 		CUInt128 uFile;
+ 		fileIO.ReadUInt128(uFile);
+ 		uint16 uTCP = fileIO.ReadUInt16();
+ 
+-		if (pBuddy->socket == NULL)
+-			throw CString(__FUNCTION__ ": Buddy has no valid socket.");
+ 		CSafeMemFile fileIO2(uLenPacket + 6);
+ 		fileIO2.WriteUInt128(uCheck);
+ 		fileIO2.WriteUInt128(uFile);
+diff --git a/srchybrid/kademlia/net/PacketTracking.cpp b/srchybrid/kademlia/net/PacketTracking.cpp
+index 66b7c7b..0260935 100644
+--- a/srchybrid/kademlia/net/PacketTracking.cpp
++++ b/srchybrid/kademlia/net/PacketTracking.cpp
+@@ -19,6 +19,7 @@
+ #include "emule.h"
+ #include "Log.h"
+ #include "opcodes.h"
++#include "Preferences.h"
+ #include "kademlia/kademlia/Kademlia.h"
+ #include "kademlia/net/PacketTracking.h"
+ 
+@@ -143,7 +144,8 @@ int CPacketTracking::InTrackListIsAllowedPacket(uint32 uIP, uint8 byOpcode, bool
+ 		token = MIN2MS(1) / 2;
+ 		break;
+ 	case KADEMLIA_CALLBACK_REQ:
+-		token = MIN2MS(1) / 1;
++		// one a minute for each client we may serve as a buddy: the sender may want several of them (89k)
++		token = MIN2MS(1) / thePrefs.GetMaxServedBuddies();
+ 		break;
+ 	case KADEMLIA2_PING:
+ 		token = MIN2MS(1) / 2;
