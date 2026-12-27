@@ -3,7 +3,7 @@
 	url = https://github.com/weidai11/cryptopp.git
 [submodule "id3lib"]
 	path = id3lib
-	url = https://github.com/avwarez/id3lib.git
+	url = https://github.com/irwir/id3lib.git
 	branch = v3.9.1
 [submodule "mbedtls"]
 	path = mbedtls

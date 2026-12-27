@@ -11,7 +11,7 @@ a git submodule, and from the upstream project.
 Component     License                                   Text                      Upstream
 ------------  ----------------------------------------  ------------------------  --------------------------------------------
 Crypto++      Crypto++ compilation license (Boost 1.0)  license-cryptopp.txt      https://github.com/weidai11/cryptopp
-id3lib        GNU LGPL version 2                        license-id3lib.txt        https://github.com/avwarez/id3lib
+id3lib        GNU LGPL version 2                        license-id3lib.txt        https://github.com/irwir/id3lib
 KCP           MIT                                       license-kcp.txt           https://github.com/skywind3000/kcp
 libplum       Mozilla Public License 2.0                license-libplum.txt       https://github.com/paullouisageneau/libplum
 Mbed TLS      Apache-2.0 OR GPL-2.0-or-later            license-mbedtls.txt       https://github.com/Mbed-TLS/mbedtls

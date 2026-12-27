@@ -310,7 +310,7 @@ add_subdirectory(zlib)
 target_compile_options(zlibstatic PRIVATE $<$<C_COMPILER_ID:MSVC>:/W3>)
 
 # ---------------------------------------------------------------------------
-# id3lib - git submodule (id3lib/, avwarez/id3lib pinned to v3.9.1),
+# id3lib - git submodule (id3lib/, irwir/id3lib pinned to v3.9.1),
 # built via our own id3lib_build/CMakeLists.txt since the upstream repo ships
 # no CMake support of its own (see that file for why).
 # ---------------------------------------------------------------------------
