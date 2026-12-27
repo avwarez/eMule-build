@@ -1,5 +1,5 @@
 diff --git a/srchybrid/Preferences.cpp b/srchybrid/Preferences.cpp
-index dbc1a29..a66e9c6 100644
+index a34798c..b7aa8b0 100644
 --- a/srchybrid/Preferences.cpp
 +++ b/srchybrid/Preferences.cpp
 @@ -463,7 +463,6 @@ uint8	CPreferences::m_byCryptTCPPaddingLength;
@@ -10,7 +10,7 @@ index dbc1a29..a66e9c6 100644
  int		CPreferences::m_nLastWorkingImpl;
  
  bool	CPreferences::m_bEnableSearchResultFilter;
-@@ -2379,8 +2378,7 @@ void CPreferences::LoadPreferences()
+@@ -2369,8 +2368,7 @@ void CPreferences::LoadPreferences()
  	//
  	m_bEnableUPnP = ini.GetBool(_T("EnableUPnP"), false, _T("UPnP"));
  	m_bCloseUPnPOnExit = ini.GetBool(_T("CloseUPnPOnExit"), true);
@@ -55,7 +55,7 @@ index bf802f4..28523b1 100644
  
 diff --git a/srchybrid/UPnPImplLibPlum.cpp b/srchybrid/UPnPImplLibPlum.cpp
 new file mode 100644
-index 0000000..44f3a41
+index 0000000..0917d33
 --- /dev/null
 +++ b/srchybrid/UPnPImplLibPlum.cpp
 @@ -0,0 +1,395 @@
@@ -456,7 +456,7 @@ index 0000000..44f3a41
 +}
 diff --git a/srchybrid/UPnPImplLibPlum.h b/srchybrid/UPnPImplLibPlum.h
 new file mode 100644
-index 0000000..6d2fc14
+index 0000000..4a16786
 --- /dev/null
 +++ b/srchybrid/UPnPImplLibPlum.h
 @@ -0,0 +1,78 @@

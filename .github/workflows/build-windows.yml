@@ -204,7 +204,15 @@ jobs:
         #
         # The changes are in CHANGELOG.md, which the notes link to at this
         # commit instead of repeating it.
+        #
+        # natd and kcp are used by 89n alone: they are not listed while
+        # EMULE_SKIPPED_PATCHES in CMakeLists.txt leaves that patch out.
         run: |
+          skipped=""
+          if grep -q '^ *emule_build/89n-feature-natd-punch\.patch' CMakeLists.txt; then
+            skipped=" natd kcp "
+          fi
+          export skipped
           {
             echo "Automated build from commit ${{ github.sha }}."
             echo
@@ -213,6 +221,7 @@ jobs:
             echo "## Submodule versions"
             echo
             git submodule foreach --quiet '
+              case "$skipped" in *" $name "*) exit 0 ;; esac
               ref=$(git describe --tags --exact-match 2>/dev/null)
               if [ -z "$ref" ]; then
                 ref=$(git for-each-ref --points-at=HEAD --format="%(refname:short)" refs/remotes/origin | grep -v "^origin/HEAD$" | grep -v "^origin$" | head -1)
@@ -285,6 +294,11 @@ jobs:
             # the vendored upstream snapshot. It is deliberately absent from
             # emule_build/dist/ for that reason.
             cp "emule/srchybrid/webinterface/eMule.tmpl" "$stage/config/eMule.tmpl"
+            # What only 89n uses is not shipped while that patch is left out.
+            if grep -q '^ *emule_build/89n-feature-natd-punch\.patch' CMakeLists.txt; then
+              rm "$stage/config/stun.dat" "$stage/licenses/license-kcp.txt"
+              sed -i '/^KCP /d; /^natd /d' "$stage/licenses/readme.txt"
+            fi
             cp "$dir/emule.exe" "$stage"/                             # this arch's exe
             cp "$dir"/lang/*.dll "$stage/lang"/                       # this arch's language DLLs
             ( cd staging && zip -r -q "${GITHUB_WORKSPACE}/release-assets/eMule-${{ steps.meta.outputs.tag }}-${platform}.zip" "eMule-${{ steps.meta.outputs.ref }}" )

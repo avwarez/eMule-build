@@ -1,8 +1,8 @@
 diff --git a/srchybrid/KnownFile.cpp b/srchybrid/KnownFile.cpp
-index a2dc535..dc0512e 100644
+index b3c70a4..c7d1081 100644
 --- a/srchybrid/KnownFile.cpp
 +++ b/srchybrid/KnownFile.cpp
-@@ -297,7 +297,12 @@ void CKnownFile::UpdatePartsInfo()
+@@ -329,7 +329,12 @@ void CKnownFile::UpdatePartsInfo()
  	for (INT_PTR i = GetPartCount(); --i >= 0;)
  		if (nLeastAvailablePart > m_AvailPartFrequency[i])
  			nLeastAvailablePart = m_AvailPartFrequency[i];
@@ -16,29 +16,29 @@ index a2dc535..dc0512e 100644
  
  	if (theApp.emuledlg->sharedfileswnd->m_hWnd)
  		theApp.emuledlg->sharedfileswnd->sharedfilesctrl.UpdateFile(this);
-@@ -775,6 +780,8 @@ bool CKnownFile::LoadTagsFromFile(CFileDataIO &file)
+@@ -807,6 +812,8 @@ bool CKnownFile::LoadTagsFromFile(CFileDataIO &file)
  		m_uMetaDataVer = META_DATA_VER;
  	}
  
 +	if (IsPowerShareOn())
 +		AddDebugLogLine(false, _T("PowerShare: on for \"%s\" (known.met)"), (LPCTSTR)GetFileName());
+ 	m_bPowerShareHeldByPriority = IsPowerShareOn() && !IsPartFile() && IsPowerShareHeldByPriority();
  	return true;
  }
- 
-@@ -1241,6 +1248,8 @@ void CKnownFile::SetPowerShareOn(bool bOn)
+@@ -1297,6 +1304,8 @@ void CKnownFile::SetPowerShareOn(bool bOn)
  		}
  	}
  	m_iPowerShareMode = bOn ? 1 : 0;
 +	AddDebugLogLine(false, _T("PowerShare: switched %s for \"%s\"%s"), bOn ? _T("on") : _T("off"), (LPCTSTR)GetFileName()
 +		, (bOn && IsPartFile()) ? _T(", inactive until the file is complete") : (bOn && !m_bPowerShareAuthorized) ? _T(", currently denied") : _T(""));
+ 	LogPowerShareHeldByPriority();
  }
  
- void CKnownFile::RemoveMetaDataTags(UINT uTagType)
 diff --git a/srchybrid/UploadQueue.cpp b/srchybrid/UploadQueue.cpp
-index 7975554..903715a 100644
+index fe7d51d..3d2d093 100644
 --- a/srchybrid/UploadQueue.cpp
 +++ b/srchybrid/UploadQueue.cpp
-@@ -147,8 +147,12 @@ CUpDownClient* CUploadQueue::FindBestClientInQueue()
+@@ -157,8 +157,12 @@ CUpDownClient* CUploadQueue::FindBestClientInQueue()
  		}
  	}
  
@@ -52,7 +52,7 @@ index 7975554..903715a 100644
  
  	return newclient;
  }
-@@ -196,6 +200,11 @@ bool CUploadQueue::AddUpNextClient(LPCTSTR pszReason, CUpDownClient *directadd)
+@@ -206,6 +210,11 @@ bool CUploadQueue::AddUpNextClient(LPCTSTR pszReason, CUpDownClient *directadd)
  
  	if (pszReason && thePrefs.GetLogUlDlEvents())
  		AddDebugLogLine(false, _T("Adding client to upload list: %s Client: %s"), pszReason, (LPCTSTR)newclient->DbgGetClientInfo());
@@ -64,7 +64,7 @@ index 7975554..903715a 100644
  
  	if (newclient->HasCollectionUploadSlot() && directadd == NULL) {
  		ASSERT(0);
-@@ -650,6 +659,11 @@ void CUploadQueue::AddClientToQueue(CUpDownClient *client, bool bIgnoreTimelimit
+@@ -667,6 +676,11 @@ void CUploadQueue::AddClientToQueue(CUpDownClient *client, bool bIgnoreTimelimit
  		theApp.emuledlg->transferwnd->GetQueueList().AddClient(client, true);
  		theApp.emuledlg->transferwnd->ShowQueueCount(waitinglist.GetCount());
  		client->SendRankingInfo();

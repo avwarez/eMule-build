@@ -1,5 +1,5 @@
 diff --git a/srchybrid/Emule.cpp b/srchybrid/Emule.cpp
-index 666b5a4..fb751e6 100644
+index 4bdb7ba..70633e0 100644
 --- a/srchybrid/Emule.cpp
 +++ b/srchybrid/Emule.cpp
 @@ -169,6 +169,18 @@ static void InitDllLoading()
