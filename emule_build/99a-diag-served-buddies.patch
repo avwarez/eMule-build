@@ -1,8 +1,8 @@
 diff --git a/srchybrid/ClientList.cpp b/srchybrid/ClientList.cpp
-index 00eaee6..0fbbd9d 100644
+index c7b4529..c8f12f5 100644
 --- a/srchybrid/ClientList.cpp
 +++ b/srchybrid/ClientList.cpp
-@@ -50,6 +50,41 @@ static char THIS_FILE[] = __FILE__;
+@@ -50,6 +50,43 @@ static char THIS_FILE[] = __FILE__;
  // 89k: how long a LowID client that asked us to be its buddy has to connect
  #define SERVEDBUDDY_CONNECT_TIME	MIN2MS(5)
  
@@ -13,6 +13,8 @@ index 00eaee6..0fbbd9d 100644
 +	DWORD dwLast;
 +	UINT nAnswered;		// LowIDs told that we can be their buddy
 +	UINT nPassed;		// requests passed on
++	UINT nReversed;		// requests for an aMule client with the bytes of the ID as aMule before 3.2.0 has them
++	UINT nReversedOther;	// the same for a client that is not aMule, which are not passed on
 +	UINT nLeft;			// requests for a client that was served and left
 +	UINT nNever;		// requests for an ID that was never served
 +	UINT nNoSocket;		// requests for a served client without a socket
@@ -34,8 +36,8 @@ index 00eaee6..0fbbd9d 100644
 +	if (s_diag.dwLast == 0)
 +		s_diag.dwLast = curTick;
 +	else if (curTick - s_diag.dwLast >= HR2MS(1)) {
-+		AddDebugLogLine(false, _T("DIAG|89k: last hour: %d served now, %u LowIDs answered, %u requests passed on; not passed on: %u for clients that left, %u for IDs never served, %u without socket")
-+			, iServed, s_diag.nAnswered, s_diag.nPassed, s_diag.nLeft, s_diag.nNever, s_diag.nNoSocket);
++		AddDebugLogLine(false, _T("DIAG|89k: last hour: %d served now, %u LowIDs answered, %u requests passed on, %u with the ID of an old aMule; not passed on: %u with such an ID for clients other than aMule, %u for clients that left, %u for IDs never served, %u without socket")
++			, iServed, s_diag.nAnswered, s_diag.nPassed, s_diag.nReversed, s_diag.nReversedOther, s_diag.nLeft, s_diag.nNever, s_diag.nNoSocket);
 +		s_diag = DIAGSERVED{};
 +		s_diag.dwLast = curTick;
 +	}
@@ -44,7 +46,7 @@ index 00eaee6..0fbbd9d 100644
  CClientList::CClientList()
  	: m_pBuddy()
  	, m_dwLastBanCleanUp(::GetTickCount())
-@@ -601,6 +636,8 @@ void CClientList::Process()
+@@ -601,6 +638,8 @@ void CClientList::Process()
  		}
  	}
  
@@ -53,7 +55,7 @@ index 00eaee6..0fbbd9d 100644
  	//We either never had a buddy, or lost our buddy.
  	if (buddy == Disconnected) {
  		if (m_nBuddyStatus != Disconnected || m_pBuddy) {
-@@ -747,9 +784,18 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
+@@ -747,9 +786,18 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
  	uint32 nContactIP = contact->GetNetIP();
  	//If eMule already knows this client, abort this. It could cause conflicts.
  	//Although the odds of this happening is very small, it could still happen.
@@ -73,7 +75,7 @@ index 00eaee6..0fbbd9d 100644
  		DEBUG_ONLY(DebugLogWarning(_T("KAD TCP Firewall check / Buddy request collision for IP %s"), (LPCTSTR)ipstr(nContactIP)));
  		return false;
  	}
-@@ -758,8 +804,10 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
+@@ -758,10 +806,14 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
  
  	byte buddy[sizeof(Kademlia::CUInt128)];
  	buddyID.ToByteArray(buddy);
@@ -81,11 +83,16 @@ index 00eaee6..0fbbd9d 100644
 +	if (FindServedBuddyByID(buddy) >= 0) {
 +		AddDebugLogLine(false, _T("DIAG|89k: refused %s:%u, a client with the same buddy ID is served already"), (LPCTSTR)ipstr(nContactIP), contact->GetTCPPort());
  		return false; // a client with this ID is connected already, the requests for it go there
+-	if (FindServedBuddyByIP(nContactIP) >= 0)
++	}
++	if (FindServedBuddyByIP(nContactIP) >= 0) {
++		AddDebugLogLine(false, _T("DIAG|89k: refused %s:%u, a client with the same address is served already"), (LPCTSTR)ipstr(nContactIP), contact->GetTCPPort());
+ 		return false; // one client for each address, so that a single host cannot take several places
 +	}
  
  	//Add client to the lists to be processed.
  	CUpDownClient *pNewClient = new CUpDownClient(NULL, contact->GetTCPPort(), contact->GetIPAddress(), 0, 0, false);
-@@ -770,6 +818,7 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
+@@ -772,6 +824,7 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
  	pNewClient->SetUserHash(ID); //??
  	pNewClient->SetBuddyID(buddy);
  	m_aServedBuddies.Add(SERVEDBUDDY{pNewClient, ::GetTickCount(), 0, false});
@@ -93,27 +100,37 @@ index 00eaee6..0fbbd9d 100644
  	AddToKadList(pNewClient);
  	AddClient(pNewClient);
  	return true;
-@@ -826,8 +875,16 @@ bool CClientList::IsServedBuddy(const CUpDownClient *pClient) const
- CUpDownClient* CClientList::GetServedBuddyForRequest(const uchar *pucBuddyID)
- {
- 	const INT_PTR i = FindServedBuddyByID(pucBuddyID);
--	if (i < 0 || m_aServedBuddies[i].pClient->socket == NULL)
-+	if (i < 0 || m_aServedBuddies[i].pClient->socket == NULL) {
+@@ -842,11 +895,24 @@ CUpDownClient* CClientList::GetServedBuddyForRequest(const uchar *pucBuddyID)
+ 		for (unsigned j = 0; j < sizeof ID; ++j)
+ 			ID[j] = pucBuddyID[j ^ 3];
+ 		i = FindServedBuddyByID(ID);
+-		if (i >= 0 && m_aServedBuddies[i].pClient->GetClientSoft() != SO_AMULE)
+-			i = -1;
++		if (i >= 0 && m_aServedBuddies[i].pClient->GetClientSoft() != SO_AMULE) {
++			++s_diag.nReversedOther;
++			return NULL;
++		}
 +		if (i >= 0)
-+			++s_diag.nNoSocket;
-+		else if (DiagWasServed(Kademlia::CUInt128(pucBuddyID)))
++			++s_diag.nReversed;
++		else if (DiagWasServed(Kademlia::CUInt128(pucBuddyID)) || DiagWasServed(Kademlia::CUInt128(ID)))
 +			++s_diag.nLeft;
 +		else
 +			++s_diag.nNever;
+ 	}
+-	if (i < 0 || m_aServedBuddies[i].pClient->socket == NULL)
++	if (i < 0)
++		return NULL;
++	if (m_aServedBuddies[i].pClient->socket == NULL) {
++		++s_diag.nNoSocket;
  		return NULL;
 +	}
 +	++s_diag.nPassed;
  	++m_aServedBuddies[i].nForwarded;
  	return m_aServedBuddies[i].pClient;
  }
-@@ -865,11 +922,24 @@ bool CClientList::ProcessServedBuddy(CUpDownClient *pClient)
- 		|| !pClient->HasLowID() //it can be reached without us
- 		|| (!served.bConnected && (!HasRoomForServedBuddy() || FindServedBuddyByID(pClient->GetBuddyID()) >= 0)))
+@@ -887,11 +953,25 @@ bool CClientList::ProcessServedBuddy(CUpDownClient *pClient)
+ 				|| FindServedBuddyByID(pClient->GetBuddyID()) >= 0
+ 				|| FindServedBuddyByIP(pClient->GetConnectIP()) >= 0)))
  	{
 +		LPCTSTR pszWhy;
 +		if (!Kademlia::CKademlia::IsConnected())
@@ -123,7 +140,8 @@ index 00eaee6..0fbbd9d 100644
 +		else if (Kademlia::CKademlia::IsFirewalled() && Kademlia::CUDPFirewallTester::IsFirewalledUDP(true))
 +			pszWhy = _T("we are firewalled");
 +		else
-+			pszWhy = HasRoomForServedBuddy() ? _T("its buddy ID is served already") : _T("all places are taken");
++			pszWhy = !HasRoomForServedBuddy() ? _T("all places are taken")
++				: (FindServedBuddyByID(pClient->GetBuddyID()) >= 0 ? _T("its buddy ID is served already") : _T("its address is served already"));
 +		AddDebugLogLine(false, _T("DIAG|89k: %s, %s: %s"), served.bConnected ? _T("let go") : _T("turned away"), pszWhy, (LPCTSTR)pClient->DbgGetClientInfo());
  		//The client is removed from the list in the next cycle.
  		pClient->SetKadState(KS_NONE);
@@ -136,7 +154,7 @@ index 00eaee6..0fbbd9d 100644
  		AddDebugLogLine(false, _T("Kad buddy of a LowID client, %d of %d: %s"), GetServedBuddyCount(), thePrefs.GetMaxServedBuddies(), (LPCTSTR)pClient->DbgGetClientInfo());
  		theApp.emuledlg->serverwnd->UpdateMyInfo();
  	}
-@@ -881,6 +951,9 @@ void CClientList::RemoveServedBuddy(const CUpDownClient *pClient)
+@@ -903,6 +983,9 @@ void CClientList::RemoveServedBuddy(const CUpDownClient *pClient)
  	const INT_PTR i = FindServedBuddy(pClient);
  	if (i >= 0) {
  		const bool bConnected = m_aServedBuddies[i].bConnected;
@@ -147,7 +165,7 @@ index 00eaee6..0fbbd9d 100644
  		if (bConnected && !theApp.IsClosing())
  			theApp.emuledlg->serverwnd->UpdateMyInfo();
 diff --git a/srchybrid/kademlia/net/KademliaUDPListener.cpp b/srchybrid/kademlia/net/KademliaUDPListener.cpp
-index 4cd7c64..1112e48 100644
+index e4fc09a..c6daa9b 100644
 --- a/srchybrid/kademlia/net/KademliaUDPListener.cpp
 +++ b/srchybrid/kademlia/net/KademliaUDPListener.cpp
 @@ -1683,9 +1683,11 @@ void CKademliaUDPListener::Process_KADEMLIA_FINDBUDDY_REQ(const byte *pbyPacketD

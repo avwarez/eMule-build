@@ -38,9 +38,10 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Short UDP packets:** a UDP packet from a server too short to hold an opcode is no longer read past its end.
 - **IP filter through the buddy:** a firewalled client no longer answers a request that its Kad buddy forwards from a filtered address or a banned client. Before, it replied and updated that client's place in the upload queue.
 - **UDP requests from clients not in the queue:** a client that asks for its place in the upload queue over UDP is now matched by its address as well when its port is not the expected one. Before, the only client waiting in the queue could be mistaken for the sender, and with two or more waiting the log wrongly reported several clients with the same IP.
-- **Kad buddy for several LowIDs:** a client with a HighID can be the Kad buddy of up to 4 LowID clients at the same time, instead of one. Each request is passed on to the LowID it is meant for. The number is `MaxServedBuddies` in `preferences.ini`, from 1 (as in 0.72a) to 128.
+- **Kad buddy for several LowIDs:** a client with a HighID can be the Kad buddy of up to 4 LowID clients at the same time, instead of one. Each request is passed on to the LowID it is meant for. Only one client is served for each IP address. The number is `MaxServedBuddies` in `preferences.ini`, from 1 (as in 0.72a) to 128.
 - **Who is served:** My Info shows how many LowID clients are served as a buddy. Network Information, opened by a double click on the connection state in the status bar, also lists them, with the time since they connected and the number of requests passed on.
 - **Several LowID sources behind one buddy:** the limit on the callback requests accepted from one address grows with the number of LowIDs served, so a client that wants more than one of them is not refused or banned for it.
+- **Requests for an aMule LowID:** aMule before 3.2.0 writes its buddy ID in a different byte order, so the requests of eMule for it were lost. When the LowID it serves is an aMule, eMule recognises both orders and passes the request on with the ID that the LowID expects.
 
 <!-- Left out of the build, see EMULE_SKIPPED_PATCHES in CMakeLists.txt
 ### NAT traversal (beta)

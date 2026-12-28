@@ -1,5 +1,5 @@
 diff --git a/srchybrid/ClientList.cpp b/srchybrid/ClientList.cpp
-index f9d3216..00eaee6 100644
+index f9d3216..c7b4529 100644
 --- a/srchybrid/ClientList.cpp
 +++ b/srchybrid/ClientList.cpp
 @@ -47,6 +47,9 @@ static char THIS_FILE[] = __FILE__;
@@ -52,7 +52,7 @@ index f9d3216..00eaee6 100644
  	pNewClient->SetKadPort(contact->GetUDPPort());
  	pNewClient->SetKadState(KS_QUEUED_BUDDY);
  	byte ID[16];
-@@ -741,6 +756,11 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
+@@ -741,6 +756,13 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
  	if (theApp.serverconnect->GetLocalIP() == nContactIP && thePrefs.GetPort() == contact->GetTCPPort())
  		return false; // don't connect ourself
  
@@ -60,11 +60,13 @@ index f9d3216..00eaee6 100644
 +	buddyID.ToByteArray(buddy);
 +	if (FindServedBuddyByID(buddy) >= 0)
 +		return false; // a client with this ID is connected already, the requests for it go there
++	if (FindServedBuddyByIP(nContactIP) >= 0)
++		return false; // one client for each address, so that a single host cannot take several places
 +
  	//Add client to the lists to be processed.
  	CUpDownClient *pNewClient = new CUpDownClient(NULL, contact->GetTCPPort(), contact->GetIPAddress(), 0, 0, false);
  	pNewClient->SetKadPort(contact->GetUDPPort());
-@@ -748,15 +768,128 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
+@@ -748,15 +770,148 @@ bool CClientList::IncomingBuddy(const Kademlia::CContact *contact, const Kademli
  	byte ID[sizeof(Kademlia::CUInt128)];
  	contact->GetClientID().ToByteArray(ID);
  	pNewClient->SetUserHash(ID); //??
@@ -104,6 +106,13 @@ index f9d3216..00eaee6 100644
 +	return i;
 +}
 +
++INT_PTR CClientList::FindServedBuddyByIP(uint32 dwIP) const
++{
++	INT_PTR i = m_aServedBuddies.GetCount();
++	while (--i >= 0 && !(IsServedNow(m_aServedBuddies[i]) && m_aServedBuddies[i].pClient->GetConnectIP() == dwIP));
++	return i;
++}
++
 +int CClientList::GetServedBuddyCount() const
 +{
 +	int iCount = 0;
@@ -127,7 +136,17 @@ index f9d3216..00eaee6 100644
 +// The connected client that a request for this buddy ID is to be passed on to, which is counted; NULL if none.
 +CUpDownClient* CClientList::GetServedBuddyForRequest(const uchar *pucBuddyID)
 +{
-+	const INT_PTR i = FindServedBuddyByID(pucBuddyID);
++	INT_PTR i = FindServedBuddyByID(pucBuddyID);
++	if (i < 0) {
++		//aMule before 3.2.0 publishes its buddy ID, and reads that of others, with each group of 4 bytes reversed,
++		//so the requests for an aMule client may have the ID in that order. This is for aMule clients only.
++		byte ID[sizeof(Kademlia::CUInt128)];
++		for (unsigned j = 0; j < sizeof ID; ++j)
++			ID[j] = pucBuddyID[j ^ 3];
++		i = FindServedBuddyByID(ID);
++		if (i >= 0 && m_aServedBuddies[i].pClient->GetClientSoft() != SO_AMULE)
++			i = -1;
++	}
 +	if (i < 0 || m_aServedBuddies[i].pClient->socket == NULL)
 +		return NULL;
 +	++m_aServedBuddies[i].nForwarded;
@@ -165,7 +184,10 @@ index f9d3216..00eaee6 100644
 +	if (!Kademlia::CKademlia::IsConnected()
 +		|| (Kademlia::CKademlia::IsFirewalled() && Kademlia::CUDPFirewallTester::IsFirewalledUDP(true)) //no request can reach us
 +		|| !pClient->HasLowID() //it can be reached without us
-+		|| (!served.bConnected && (!HasRoomForServedBuddy() || FindServedBuddyByID(pClient->GetBuddyID()) >= 0)))
++		|| (!served.bConnected
++			&& (!HasRoomForServedBuddy()
++				|| FindServedBuddyByID(pClient->GetBuddyID()) >= 0
++				|| FindServedBuddyByIP(pClient->GetConnectIP()) >= 0)))
 +	{
 +		//The client is removed from the list in the next cycle.
 +		pClient->SetKadState(KS_NONE);
@@ -196,7 +218,7 @@ index f9d3216..00eaee6 100644
  	if (pos) {
  		if (torem == m_pBuddy) {
 diff --git a/srchybrid/ClientList.h b/srchybrid/ClientList.h
-index 5fee9e5..d1e31a4 100644
+index 5fee9e5..a1cac0f 100644
 --- a/srchybrid/ClientList.h
 +++ b/srchybrid/ClientList.h
 @@ -60,6 +60,15 @@ public:
@@ -231,7 +253,7 @@ index 5fee9e5..d1e31a4 100644
  
  	void	AddKadFirewallRequest(uint32 dwIP);
  	bool	IsKadFirewallCheckIP(uint32 dwIP) const;
-@@ -152,14 +168,20 @@ public:
+@@ -152,14 +168,21 @@ public:
  protected:
  	void	CleanUpClientList();
  	void	ProcessConnectingClientsList();
@@ -241,6 +263,7 @@ index 5fee9e5..d1e31a4 100644
  private:
 +	INT_PTR	FindServedBuddy(const CUpDownClient *pClient) const;
 +	INT_PTR	FindServedBuddyByID(const uchar *pucBuddyID) const;
++	INT_PTR	FindServedBuddyByIP(uint32 dwIP) const;
 +
  	CUpDownClientPtrList list;
  	CUpDownClientPtrList m_KadList;
@@ -387,7 +410,7 @@ index 9eefd90..96269be 100644
  	static bool		GetUseDwlPercentage()				{ return m_bShowDwlPercentage; }
  	static void		SetUseDwlPercentage(bool in)		{ m_bShowDwlPercentage = in; }
 diff --git a/srchybrid/kademlia/net/KademliaUDPListener.cpp b/srchybrid/kademlia/net/KademliaUDPListener.cpp
-index 8b0deaf..4cd7c64 100644
+index 8b0deaf..e4fc09a 100644
 --- a/srchybrid/kademlia/net/KademliaUDPListener.cpp
 +++ b/srchybrid/kademlia/net/KademliaUDPListener.cpp
 @@ -1683,8 +1683,8 @@ void CKademliaUDPListener::Process_KADEMLIA_FINDBUDDY_REQ(const byte *pbyPacketD
@@ -401,7 +424,7 @@ index 8b0deaf..4cd7c64 100644
  		return;
  
  	CSafeMemFile fileIO(pbyPacketData, uLenPacket);
-@@ -1763,19 +1763,18 @@ void CKademliaUDPListener::Process_KADEMLIA_CALLBACK_REQ(const byte *pbyPacketDa
+@@ -1763,21 +1763,20 @@ void CKademliaUDPListener::Process_KADEMLIA_CALLBACK_REQ(const byte *pbyPacketDa
  		throw strError;
  	}
  
@@ -426,8 +449,11 @@ index 8b0deaf..4cd7c64 100644
 -		if (pBuddy->socket == NULL)
 -			throw CString(__FUNCTION__ ": Buddy has no valid socket.");
  		CSafeMemFile fileIO2(uLenPacket + 6);
- 		fileIO2.WriteUInt128(uCheck);
+-		fileIO2.WriteUInt128(uCheck);
++		fileIO2.WriteUInt128(CUInt128(pBuddy->GetBuddyID())); //the ID as the client itself knows it
  		fileIO2.WriteUInt128(uFile);
+ 		fileIO2.WriteUInt32(uIP);
+ 		fileIO2.WriteUInt16(uTCP);
 diff --git a/srchybrid/kademlia/net/PacketTracking.cpp b/srchybrid/kademlia/net/PacketTracking.cpp
 index 66b7c7b..0260935 100644
 --- a/srchybrid/kademlia/net/PacketTracking.cpp

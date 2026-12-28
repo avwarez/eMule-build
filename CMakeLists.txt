@@ -102,9 +102,10 @@ endif()
 #          89j answers a browser that opens the web interface with http://
 #          while HTTPS is on with a redirect to the same address over https://.
 #          89k lets a client with a HighID be the Kad buddy of several LowIDs
-#          (MaxServedBuddies, 4 by default) instead of one, passes each request
-#          on to the LowID whose buddy ID it carries, and lists them in the
-#          network information. The protocol does not change.
+#          (MaxServedBuddies, 4 by default) instead of one, but of only one for
+#          each address, passes each request on to the LowID whose buddy ID it
+#          carries (for an aMule also in the byte order used before 3.2.0), and
+#          lists them in the network information. The protocol does not change.
 #          89n lets two LowIDs on the same eD2K server reach each other
 #          through UDP hole punching, with natd (below) and public STUN
 #          servers; nothing changes towards a HighID, nor between clients
