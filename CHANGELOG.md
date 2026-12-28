@@ -42,6 +42,8 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Who is served:** My Info shows how many LowID clients are served as a buddy. Network Information, opened by a double click on the connection state in the status bar, also lists them, with the time since they connected and the number of requests passed on.
 - **Several LowID sources behind one buddy:** the limit on the callback requests accepted from one address grows with the number of LowIDs served, so a client that wants more than one of them is not refused or banned for it.
 - **Requests for an aMule LowID:** aMule before 3.2.0 writes its buddy ID in a different byte order, so the requests of eMule for it were lost. When the LowID it serves is an aMule, eMule recognises both orders and passes the request on with the ID that the LowID expects.
+- **Obfuscated Kad callbacks:** a callback request sent through a Kad buddy now carries the user hash of the client that asks, so the LowID can open an obfuscated connection to it, as it could already through the eD2K server. eMule sends its hash when it downloads, uses the one it receives when it is the LowID, and passes it on when it is the buddy. The messages are those of aMule and eMule Qt.
+- **Clients without the hash:** the hash is only an offer. With a client or a buddy that does not know it everything works as before, and a connection that comes back without obfuscation is accepted, unless only obfuscated connections are allowed in Options > Security.
 
 <!-- Left out of the build, see EMULE_SKIPPED_PATCHES in CMakeLists.txt
 ### NAT traversal (beta)

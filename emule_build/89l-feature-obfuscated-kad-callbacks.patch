@@ -1,0 +1,251 @@
+diff --git a/srchybrid/BaseClient.cpp b/srchybrid/BaseClient.cpp
+index c0a3958..285e0fa 100644
+--- a/srchybrid/BaseClient.cpp
++++ b/srchybrid/BaseClient.cpp
+@@ -1441,10 +1441,18 @@ bool CUpDownClient::TryToConnect(bool bIgnoreMaxCon, bool bNoCallbacks, CRuntime
+ 	}
+ 	if (HasValidBuddyID() && Kademlia::CKademlia::IsConnected() && m_reqfile != NULL) {
+ 		if (GetBuddyIP() && GetBuddyPort()) {
+-			CSafeMemFile bio(34);
++			// If a connection has to be obfuscated, make sure that the client gets our user hash (89l)
++			if (thePrefs.IsCryptLayerRequired() || RequiresCryptLayer())
++				SendKadCallbackCrypt();
++			CSafeMemFile bio(55);
+ 			bio.WriteUInt128(Kademlia::CUInt128(GetBuddyID()));
+ 			bio.WriteUInt128(Kademlia::CUInt128(m_reqfile->GetFileHash()));
+ 			bio.WriteUInt16(thePrefs.GetPort());
++			// With these the client can obfuscate its connection to us. This is an offer: a buddy or a client
++			// that does not know them reads the part above only, and then the client connects without (89l).
++			bio.WriteUInt32(0); // unused, eMuleAI reads an IP here
++			bio.WriteUInt8(GetMyConnectOptions(true, false));
++			bio.WriteHash16(thePrefs.GetUserHash());
+ 			if (thePrefs.GetDebugClientKadUDPLevel() > 0 || thePrefs.GetDebugClientUDPLevel() > 0)
+ 				DebugSend("KadCallbackReq", this);
+ 			Packet *packet = new Packet(bio, OP_KADEMLIAHEADER);
+@@ -1482,6 +1490,30 @@ bool CUpDownClient::TryToConnect(bool bIgnoreMaxCon, bool bNoCallbacks, CRuntime
+ 	return true;
+ }
+ 
++// Sends our crypt options and user hash to a LowID client ahead of the callback request, in a packet that every
++// buddy passes on as it is. A client that does not know it answers OP_FILENOTFOUND, which is ignored as long as
++// no UDP reask is pending (89l).
++void CUpDownClient::SendKadCallbackCrypt()
++{
++	const uchar achNullHash[MDX_DIGEST_SIZE] = {};
++	CSafeMemFile data(72);
++	data.WriteHash16(GetBuddyID());
++	data.WriteHash16(achNullHash);
++	data.WriteUInt8(OP_KADCALLBACK_CRYPT);
++	data.WriteHash16(thePrefs.GetUserHash());
++	data.WriteUInt8(GetMyConnectOptions(true, false));
++	data.WriteHash16(m_reqfile->GetFileHash());
++	data.WriteUInt32(0); // unused
++	data.WriteUInt16(thePrefs.GetPort());
++	if (thePrefs.GetDebugClientUDPLevel() > 0)
++		DebugSend("OP_KadCallbackCrypt", this, m_reqfile->GetFileHash());
++	Packet *packet = new Packet(data, OP_EMULEPROT);
++	packet->opcode = OP_REASKCALLBACKUDP;
++	theStats.AddUpDataOverheadFileRequest(packet->size);
++	// FIXME: We don't know which kad version the buddy has, so we need to send unencrypted
++	theApp.clientudp->SendPacket(packet, GetBuddyIP(), GetBuddyPort(), false, NULL, true, 0);
++}
++
+ void CUpDownClient::Connect()
+ {
+ 	// enable or disable encryption based on our and the remote clients preference
+@@ -2916,6 +2948,20 @@ void CUpDownClient::SetConnectOptions(uint8 byOptions, bool bEncryption, bool bC
+ 	SetDirectUDPCallbackSupport((byOptions & 0x08) != 0 && bCallback);
+ }
+ 
++// The crypt options and user hash that came with a callback request through our buddy. They are treated as those of
++// a callback request through the server, see OP_CALLBACKREQUESTED (89l).
++void CUpDownClient::SetKadCallbackCrypt(uint8 byCryptOptions, const uchar *pucUserHash)
++{
++	if (!HasValidHash())
++		SetUserHash(pucUserHash);
++	else if (!md4equ(GetUserHash(), pucUserHash)) {
++		DebugLogError(_T("Reported user hash from OP_CALLBACK differs with our stored hash"));
++		// disable crypt support since we don't know which hash is true
++		byCryptOptions = 0;
++	}
++	SetConnectOptions(byCryptOptions, true, false);
++}
++
+ void CUpDownClient::SendSharedDirectories()
+ {
+ 	//TODO: Don't send empty shared directories
+diff --git a/srchybrid/ClientList.cpp b/srchybrid/ClientList.cpp
+index c7b4529..8235911 100644
+--- a/srchybrid/ClientList.cpp
++++ b/srchybrid/ClientList.cpp
+@@ -1065,6 +1065,38 @@ void CClientList::RemoveConnectingClient(const CUpDownClient *pToRemove)
+ 	}
+ }
+ 
++// 89l: how long the crypt options and user hash of a client wait for its callback request, and how many of them
++#define KADCALLBACKCRYPT_TIME	SEC2MS(10)
++#define KADCALLBACKCRYPT_MAX	64
++
++void CClientList::AddKadCallbackCrypt(uint32 dwIP, uint16 nTCPPort, uint8 byCryptOptions, const uchar *pucUserHash)
++{
++	const DWORD curTick = ::GetTickCount();
++	KADCALLBACKCRYPT crypt{dwIP, curTick, nTCPPort, byCryptOptions};
++	md4cpy(crypt.achUserHash, pucUserHash);
++	m_liKadCallbackCrypt.AddHead(crypt);
++	while (m_liKadCallbackCrypt.GetCount() > KADCALLBACKCRYPT_MAX || curTick - m_liKadCallbackCrypt.GetTail().dwInserted >= KADCALLBACKCRYPT_TIME)
++		m_liKadCallbackCrypt.RemoveTail();
++}
++
++bool CClientList::TakeKadCallbackCrypt(uint32 dwIP, uint16 nTCPPort, uint8 &byCryptOptions, uchar *pucUserHash)
++{
++	const DWORD curTick = ::GetTickCount();
++	for (POSITION pos = m_liKadCallbackCrypt.GetHeadPosition(); pos != NULL;) {
++		POSITION pos2 = pos;
++		const KADCALLBACKCRYPT &crypt = m_liKadCallbackCrypt.GetNext(pos);
++		if (curTick - crypt.dwInserted >= KADCALLBACKCRYPT_TIME)
++			break; // the rest is older
++		if (crypt.dwIP == dwIP && crypt.nTCPPort == nTCPPort) {
++			byCryptOptions = crypt.byCryptOptions;
++			md4cpy(pucUserHash, crypt.achUserHash);
++			m_liKadCallbackCrypt.RemoveAt(pos2);
++			return true;
++		}
++	}
++	return false;
++}
++
+ void CClientList::AddTrackCallbackRequests(uint32 dwIP)
+ {
+ 	const DWORD curTick = ::GetTickCount();
+diff --git a/srchybrid/ClientList.h b/srchybrid/ClientList.h
+index a1cac0f..d0a39f2 100644
+--- a/srchybrid/ClientList.h
++++ b/srchybrid/ClientList.h
+@@ -44,6 +44,15 @@ struct IPANDTICS
+ 	uint32 dwIP;
+ 	DWORD dwInserted;
+ };
++// 89l: the crypt options and user hash that a client sent through our buddy ahead of its callback request
++struct KADCALLBACKCRYPT
++{
++	uint32 dwIP;
++	DWORD dwInserted;
++	uint16 nTCPPort;
++	uint8 byCryptOptions;
++	uchar achUserHash[16];
++};
+ struct CONNECTINGCLIENT
+ {
+ 	CUpDownClient *pClient;
+@@ -150,6 +159,10 @@ public:
+ 	void	AddTrackCallbackRequests(uint32 dwIP);
+ 	bool	AllowCalbackRequest(uint32 dwIP) const;
+ 
++	// Crypt options and user hashes for the callback requests that our buddy will pass on (89l)
++	void	AddKadCallbackCrypt(uint32 dwIP, uint16 nTCPPort, uint8 byCryptOptions, const uchar *pucUserHash);
++	bool	TakeKadCallbackCrypt(uint32 dwIP, uint16 nTCPPort, uint8 &byCryptOptions, uchar *pucUserHash);
++
+ 	// Connecting Clients
+ 	void	AddConnectingClient(CUpDownClient *pToAdd);
+ 	void	RemoveConnectingClient(const CUpDownClient *pToRemove);
+@@ -186,6 +199,7 @@ private:
+ 	CList<IPANDTICS> listFirewallCheckRequests;
+ 	CList<IPANDTICS> listDirectCallbackRequests;
+ 	CList<CONNECTINGCLIENT> m_liConnectingClients;
++	CList<KADCALLBACKCRYPT> m_liKadCallbackCrypt;
+ 	DWORD	m_dwLastBanCleanUp;
+ 	DWORD	m_dwLastTrackedCleanUp;
+ 	DWORD	m_dwLastClientCleanUp;
+diff --git a/srchybrid/ListenSocket.cpp b/srchybrid/ListenSocket.cpp
+index c344d0b..26c6a78 100644
+--- a/srchybrid/ListenSocket.cpp
++++ b/srchybrid/ListenSocket.cpp
+@@ -1359,6 +1359,19 @@ void CClientReqSocket::ProcessExtPacket(const BYTE *packet, uint32 size, UINT op
+ 					theApp.clientlist->AddClient(callback);
+ 				}
+ 
++				// The crypt options and user hash of the requester, if it sent them: here, or ahead of this packet
++				// when our buddy does not pass them on here. Without them we connect as before (89l).
++				if (client == theApp.clientlist->GetBuddy()) {
++					uint8 byCryptOptions = 0;
++					uchar achUserHash[MDX_DIGEST_SIZE] = {};
++					if (data.GetLength() - data.GetPosition() >= 17) {
++						byCryptOptions = data.ReadUInt8();
++						data.ReadHash16(achUserHash);
++					}
++					if (!isnulmd4(achUserHash) || theApp.clientlist->TakeKadCallbackCrypt(ntohl(ip), tcp, byCryptOptions, achUserHash))
++						callback->SetKadCallbackCrypt(byCryptOptions, achUserHash);
++				}
++
+ 				callback->TryToConnect(true);
+ 			}
+ 		}
+@@ -1424,6 +1437,21 @@ void CClientReqSocket::ProcessExtPacket(const BYTE *packet, uint32 size, UINT op
+ 			data_in.ReadHash16(reqfilehash);
+ 			if (thePrefs.GetDebugClientTCPLevel() > 0)
+ 				DebugRecv("OP_ReaskCallbackTCP", client, reqfilehash);
++			if (size > 22 && isnulmd4(reqfilehash) && packet[22] == OP_KADCALLBACK_CRYPT) {
++				// Not a reask, but the crypt options and user hash for the callback request that follows (89l)
++				if (size >= 62) {
++					uchar achUserHash[MDX_DIGEST_SIZE];
++					data_in.ReadUInt8();
++					data_in.ReadHash16(achUserHash);
++					const uint8 byCryptOptions = data_in.ReadUInt8();
++					data_in.ReadHash16(reqfilehash);
++					data_in.ReadUInt32(); // unused
++					const uint16 nTCPPort = data_in.ReadUInt16();
++					if (!isnulmd4(achUserHash) && (theApp.sharedfiles->GetFileByID(reqfilehash) || theApp.downloadqueue->GetFileByID(reqfilehash)))
++						theApp.clientlist->AddKadCallbackCrypt(destip, nTCPPort, byCryptOptions, achUserHash);
++				}
++				return;
++			}
+ 			CKnownFile *reqfile = theApp.sharedfiles->GetFileByID(reqfilehash);
+ 
+ 			bool bSenderMultipleIpUnknown = false;
+diff --git a/srchybrid/Opcodes.h b/srchybrid/Opcodes.h
+index ab1ce2b..f3195a0 100644
+--- a/srchybrid/Opcodes.h
++++ b/srchybrid/Opcodes.h
+@@ -268,6 +268,7 @@
+ #define	OP_PUBLICIP_ANSWER		0x98
+ #define OP_CALLBACK				0x99	// <HASH 16><HASH 16><uint 16>
+ #define OP_REASKCALLBACKTCP		0x9A
++#define OP_KADCALLBACK_CRYPT	0xAD	// in OP_REASKCALLBACKUDP and OP_REASKCALLBACKTCP, after a null file hash: <Userhash 16><ConnectionOptions 1><HASH 16><0 4><TCPPort 2>
+ #define OP_AICHREQUEST			0x9B	// <HASH 16><uint16><HASH aichhashlen>
+ #define OP_AICHANSWER			0x9C	// <HASH 16><uint16><HASH aichhashlen> <data>
+ #define OP_AICHFILEHASHANS		0x9D	// *DEPRECATED*
+diff --git a/srchybrid/UpdownClient.h b/srchybrid/UpdownClient.h
+index 0238014..17b63b4 100644
+--- a/srchybrid/UpdownClient.h
++++ b/srchybrid/UpdownClient.h
+@@ -214,6 +214,7 @@ public:
+ 	void			SetCryptLayerRequires(bool bVal)				{ m_fRequiresCryptLayer = static_cast<UINT>(bVal); }
+ 	void			SetDirectUDPCallbackSupport(bool bVal)			{ m_fDirectUDPCallback = static_cast<UINT>(bVal); }
+ 	void			SetConnectOptions(uint8 byOptions, bool bEncryption = true, bool bCallback = true); // shortcut, sets crypt, callback etc based from the tag value we receive
++	void			SetKadCallbackCrypt(uint8 byCryptOptions, const uchar *pucUserHash);
+ 	bool			IsObfuscatedConnectionEstablished() const;
+ 	bool			ShouldReceiveCryptUDPPackets() const;
+ 
+@@ -449,6 +450,7 @@ protected:
+ 	bool	ProcessHelloTypePacket(CSafeMemFile &data);
+ 	void	SendHelloTypePacket(CSafeMemFile &data);
+ 	void	SendFirewallCheckUDPRequest();
++	void	SendKadCallbackCrypt();
+ 	void	SendHashSetRequest();
+ 
+ 	bool	DoSwap(CPartFile *SwapTo, bool bRemoveCompletely, LPCTSTR reason); // ZZ:DownloadManager
+diff --git a/srchybrid/kademlia/net/KademliaUDPListener.cpp b/srchybrid/kademlia/net/KademliaUDPListener.cpp
+index e4fc09a..154c379 100644
+--- a/srchybrid/kademlia/net/KademliaUDPListener.cpp
++++ b/srchybrid/kademlia/net/KademliaUDPListener.cpp
+@@ -1780,6 +1780,10 @@ void CKademliaUDPListener::Process_KADEMLIA_CALLBACK_REQ(const byte *pbyPacketDa
+ 		fileIO2.WriteUInt128(uFile);
+ 		fileIO2.WriteUInt32(uIP);
+ 		fileIO2.WriteUInt16(uTCP);
++		// Pass on the crypt options and user hash of the sender, if it sent them, and up to 256 bytes that
++		// a later version may add. They come after 4 unused bytes (89l).
++		if (uLenPacket >= 55)
++			fileIO2.Write(pbyPacketData + 38, uLenPacket <= 55 + 256 ? uLenPacket - 38 : 17);
+ 		Packet *pPacket = new Packet(fileIO2, OP_EMULEPROT, OP_CALLBACK);
+ 		if (thePrefs.GetDebugClientKadUDPLevel() > 0 || thePrefs.GetDebugClientTCPLevel() > 0)
+ 			DebugSend("OP_CALLBACK", pBuddy);
