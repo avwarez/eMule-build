@@ -38,6 +38,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Short UDP packets:** a UDP packet from a server too short to hold an opcode is no longer read past its end.
 - **IP filter through the buddy:** a firewalled client no longer answers a request that its Kad buddy forwards from a filtered address or a banned client. Before, it replied and updated that client's place in the upload queue.
 - **UDP requests from clients not in the queue:** a client that asks for its place in the upload queue over UDP is now matched by its address as well when its port is not the expected one. Before, the only client waiting in the queue could be mistaken for the sender, and with two or more waiting the log wrongly reported several clients with the same IP.
+- **Filter:** general improvements to the loading of the filter; a file that is not valid no longer replaces the one in use.
 - **Kad buddy for several LowIDs:** a client with a HighID can be the Kad buddy of up to 4 LowID clients at the same time, instead of one. Each request is passed on to the LowID it is meant for. Only one client is served for each IP address. The number is `MaxServedBuddies` in `preferences.ini`, from 1 (as in 0.72a) to 128.
 - **Who is served:** My Info shows how many LowID clients are served as a buddy. Network Information, opened by a double click on the connection state in the status bar, also lists them, with the time since they connected and the number of requests passed on.
 - **Several LowID sources behind one buddy:** the limit on the callback requests accepted from one address grows with the number of LowIDs served, so a client that wants more than one of them is not refused or banned for it.
@@ -85,6 +86,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 - **Thread shutdown:** the threads of the port mapping and of the web interface are stopped by waiting for them to end, not by killing them.
 - **Long uptime:** the Windows millisecond counter that eMule's timers use goes back to 0 every 49.7 days of Windows uptime, and fast startup does not reset it. Around that point the connections could all be dropped at once, and a timer could stop until eMule was restarted. The timers now work across it.
 - **Kad callback:** sending a message, asking for the shared files or connecting to a friend no longer closes eMule when the other client is a LowID found through Kad that is no longer a source of ours. The connection now fails instead, as for any LowID that cannot be reached.
+- **Closing right after the start:** eMule closed before it has loaded the server list and the saved searches no longer saves them empty.
 - **Compressed blocks:** compressed blocks from sources are unpacked within the size of their block; data that does not fit is refused earlier.
 - **Names in the log:** a server name, a download name or the path of the web interface template that contains a percent sign is written to the log as it is.
 - **Client credits:** a record of `clients.met` whose key is longer than 80 bytes is left out when the file is read, instead of being copied past the end of its buffer.
@@ -114,7 +116,7 @@ This build is eMule 0.72a with the changes below, compiled for x64, Win32 and AR
 ### Languages
 
 - **Translations:** wrong strings fixed and missing strings added in the translations.
-- **New strings:** the texts of the Windows Firewall check are translated into 31 of the 35 languages; the other four show them in English.
+- **New strings:** the texts of the Windows Firewall check and of the filter are translated into 31 of the 35 languages; the other four show them in English.
 
 ### Build
 

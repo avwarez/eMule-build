@@ -1,0 +1,2328 @@
+diff --git a/srchybrid/Emule.cpp b/srchybrid/Emule.cpp
+index 70633e0..c2b3eaf 100644
+--- a/srchybrid/Emule.cpp
++++ b/srchybrid/Emule.cpp
+@@ -63,6 +63,7 @@
+ #include "Collection.h"
+ #include "UPnPImplWrapper.h"
+ #include "FirewallCheck.h"
++#include "IPFilterUpdater.h"
+ #include "UploadDiskIOThread.h"
+ #include "PartFileWriteThread.h"
+ 
+@@ -494,7 +495,8 @@ BOOL CemuleApp::InitInstance()
+ 	clientcredits = new CClientCreditsList();
+ 	downloadqueue = new CDownloadQueue();	// bugfix - do this before creating the upload queue
+ 	uploadqueue = new CUploadQueue();
+-	ipfilter = new CIPFilter();
++	m_pIPFilterUpdater = new CIPFilterUpdater();
++	ipfilter = new CIPFilter(!m_pIPFilterUpdater->IsWaiting());	// or the updater reads it, on a thread
+ 	webserver = new CWebServer(); // Web Server [kuchin]
+ 	scheduler = new CScheduler();
+ 
+diff --git a/srchybrid/Emule.h b/srchybrid/Emule.h
+index 6243994..46d613f 100644
+--- a/srchybrid/Emule.h
++++ b/srchybrid/Emule.h
+@@ -48,6 +48,7 @@ class CAbstractFile;
+ class CUpDownClient;
+ class CUPnPImplWrapper;
+ class CFirewallCheck;
++class CIPFilterUpdater;
+ class CUploadDiskIOThread;
+ class CPartFileWriteThread;
+ 
+@@ -92,6 +93,7 @@ public:
+ 	CScheduler			*scheduler;
+ 	CUPnPImplWrapper	*m_pUPnPFinder;
+ 	CFirewallCheck		*m_pFirewallCheck;
++	CIPFilterUpdater	*m_pIPFilterUpdater;
+ 	CUploadDiskIOThread	*m_pUploadDiskIOThread;
+ 	CPartFileWriteThread *m_pPartFileWriteThread;
+ 
+diff --git a/srchybrid/EmuleDlg.cpp b/srchybrid/EmuleDlg.cpp
+index 0146598..1027ed5 100644
+--- a/srchybrid/EmuleDlg.cpp
++++ b/srchybrid/EmuleDlg.cpp
+@@ -82,6 +82,7 @@
+ #include "MenuCmds.h"
+ #include "MuleSystrayDlg.h"
+ #include "IPFilterDlg.h"
++#include "IPFilterUpdater.h"
+ #include "WebServices.h"
+ #include "DirectDownloadDlg.h"
+ #include "StringConversion.h"
+@@ -189,6 +190,9 @@ BEGIN_MESSAGE_MAP(CemuleDlg, CTrayDialog)
+ 	// UPnP
+ 	ON_MESSAGE(UM_UPNP_RESULT, OnUPnPResult)
+ 	ON_MESSAGE(UM_FIREWALL_STATE, OnFirewallState)
++	// Update of the IP filter
++	ON_MESSAGE(UM_IPFILTER_CHECKED, OnIPFilterChecked)
++	ON_MESSAGE(UM_IPFILTER_READ, OnIPFilterRead)
+ 
+ 	///////////////////////////////////////////////////////////////////////////
+ 	// WM_APP messages
+@@ -244,6 +248,7 @@ CemuleDlg::CemuleDlg(CWnd *pParent /*=NULL*/)
+ 	, m_dwSplashTime(_UI32_MAX)
+ 	, m_pMiniMule()
+ 	, m_hTimer()
++	, m_eDownloads(DOWNLOADS_NOT_LOADED)
+ 	, m_hUPnPTimeOutTimer()
+ 	, notifierenabled()
+ 	, m_pFirewallBar()
+@@ -612,6 +617,7 @@ BOOL CemuleDlg::OnInitDialog()
+ 	if (thePrefs.GetWSIsEnabled())
+ 		theApp.webserver->StartServer();
+ 
++	theApp.m_pIPFilterUpdater->Start();
+ 	VERIFY((m_hTimer = ::SetTimer(NULL, 0, MSEC(300), StartupTimer)) != 0);
+ 	if (thePrefs.GetVerbose() && !m_hTimer)
+ 		AddDebugLogLine(true, _T("Failed to create 'startup' timer - %s"), (LPCTSTR)GetErrorMessage(::GetLastError()));
+@@ -683,6 +689,14 @@ void CALLBACK CemuleDlg::StartupTimer(HWND /*hwnd*/, UINT /*uiMsg*/, UINT_PTR /*
+ 		case 1:
+ 			break;
+ 		case 2:
++			if (theApp.m_pIPFilterUpdater->IsWaiting()) {
++				// The server list and the network wait for the IP filter, ResumeStartup() starts again
++				// from here. The downloads do not wait, a link added in the meantime has to find them
++				VERIFY(::KillTimer(NULL, theApp.emuledlg->m_hTimer));
++				theApp.emuledlg->m_hTimer = 0;
++				theApp.emuledlg->LoadDownloads();
++				break;
++			}
+ 			++theApp.emuledlg->status;
+ 			try {
+ 				theApp.serverlist->Init();
+@@ -697,17 +711,7 @@ void CALLBACK CemuleDlg::StartupTimer(HWND /*hwnd*/, UINT /*uiMsg*/, UINT_PTR /*
+ 		case 4:
+ 			{
+ 				++theApp.emuledlg->status;
+-				bool bError = false;
+-
+-				// NOTE: If we have an unhandled exception in CDownloadQueue::Init, MFC will silently catch it
+-				// and the creation of the TCP and the UDP socket will not be done -> client will get a LowID!
+-				try {
+-					theApp.downloadqueue->Init();
+-				} catch (...) {
+-					ASSERT(0);
+-					LogError(LOG_STATUSBAR, _T("Failed to initialize download queue - Unknown exception"));
+-					bError = true;
+-				}
++				bool bError = !theApp.emuledlg->LoadDownloads();
+ 				if (!theApp.listensocket->StartListening()) {
+ 					CString strError;
+ 					strError.Format(GetResString(IDS_MAIN_SOCKETERROR), thePrefs.GetPort());
+@@ -751,6 +755,31 @@ void CALLBACK CemuleDlg::StartupTimer(HWND /*hwnd*/, UINT /*uiMsg*/, UINT_PTR /*
+ 	CATCH_DFLT_EXCEPTIONS(_T("CemuleDlg::StartupTimer"))
+ }
+ 
++bool CemuleDlg::LoadDownloads()
++{
++	if (m_eDownloads == DOWNLOADS_NOT_LOADED) {
++		m_eDownloads = DOWNLOADS_LOADED;
++		// NOTE: If we have an unhandled exception in CDownloadQueue::Init, MFC will silently catch it
++		// and the creation of the TCP and the UDP socket will not be done -> client will get a LowID!
++		try {
++			theApp.downloadqueue->Init();
++		} catch (...) {
++			ASSERT(0);
++			LogError(LOG_STATUSBAR, _T("Failed to initialize download queue - Unknown exception"));
++			m_eDownloads = DOWNLOADS_FAILED;
++		}
++	}
++	return m_eDownloads == DOWNLOADS_LOADED;
++}
++
++// The IP filter is loaded. If the timer has not come to the point where it waits, it is still
++// running and there is nothing to do
++void CemuleDlg::ResumeStartup()
++{
++	if (status == 2 && m_hTimer == 0)
++		VERIFY((m_hTimer = ::SetTimer(NULL, 0, MSEC(300), StartupTimer)) != 0);
++}
++
+ void CemuleDlg::StopTimer()
+ {
+ 	if (m_hTimer) {
+@@ -1372,9 +1401,10 @@ LRESULT CemuleDlg::OnWMData(WPARAM, LPARAM lParam)
+ 				}
+ 				if (!clcommand.IsEmpty())
+ 					thePrefs.SetMaxUpload(_tstoi(clcommand));
+-			} else if (clcommand == _T("reloadipf"))
+-				theApp.ipfilter->LoadFromDefaultFile();
+-			else if (clcommand == _T("restore"))
++			} else if (clcommand == _T("reloadipf")) {
++				if (!theApp.m_pIPFilterUpdater->RefuseWhileBusy())
++					theApp.ipfilter->LoadFromDefaultFile();
++			} else if (clcommand == _T("restore"))
+ 				RestoreWindow();
+ 			else if (clcommand == _T("resume"))
+ 				theApp.downloadqueue->StartNextFile();
+@@ -1648,6 +1678,7 @@ void CemuleDlg::OnClose()
+ 	theApp.HandleLogQueue();
+ 
+ 	Log(_T("Closing eMule"));
++	theApp.m_pIPFilterUpdater->Cancel();
+ 	CloseTTS();
+ 	m_pDropTarget->Revoke();
+ 	theApp.serverconnect->Disconnect();
+@@ -1709,7 +1740,7 @@ void CemuleDlg::OnClose()
+ 
+ 	theApp.scheduler->RestoreOriginals();
+ 	theApp.searchlist->SaveSpamFilter();
+-	if (thePrefs.IsStoringSearchesEnabled())
++	if (status > 5 && thePrefs.IsStoringSearchesEnabled())	// not before StartupTimer has loaded those of the last time
+ 		theApp.searchlist->StoreSearches();
+ 
+ 	// close uPnP Ports
+@@ -1761,6 +1792,7 @@ void CemuleDlg::OnClose()
+ 	delete theApp.clientlist;				theApp.clientlist = NULL;
+ 	delete theApp.friendlist;				theApp.friendlist = NULL;		// CFriendList::SaveList
+ 	delete theApp.scheduler;				theApp.scheduler = NULL;
++	delete theApp.m_pIPFilterUpdater;		theApp.m_pIPFilterUpdater = NULL;	// waits for its threads
+ 	delete theApp.ipfilter;					theApp.ipfilter = NULL;			// CIPFilter::SaveToDefaultFile
+ 	delete theApp.webserver;				theApp.webserver = NULL;
+ 	delete theApp.uploadBandwidthThrottler;	theApp.uploadBandwidthThrottler = NULL;
+@@ -1950,6 +1982,8 @@ void CemuleDlg::StartConnection()
+ 			VERIFY(::KillTimer(NULL, m_hUPnPTimeOutTimer));
+ 			m_hUPnPTimeOutTimer = 0;
+ 		}
++		if (theApp.m_pIPFilterUpdater->RefuseWhileWaiting())
++			return;
+ 		AddLogLine(true, GetResString(IDS_CONNECTING));
+ 
+ 		// ed2k
+@@ -2529,7 +2563,7 @@ BOOL CemuleDlg::OnCommand(WPARAM wParam, LPARAM lParam)
+ 		FirstTimeWizard();
+ 		break;
+ 	case MP_HM_IPFILTER:
+-		{
++		if (!theApp.m_pIPFilterUpdater->RefuseWhileBusy()) {
+ 			CIPFilterDlg dlg;
+ 			dlg.DoModal();
+ 		}
+@@ -3339,7 +3373,8 @@ LRESULT CemuleDlg::OnWebGUIInteraction(WPARAM wParam, LPARAM lParam)
+ 		}
+ 		break;
+ 	case WEBGUIIA_KAD_START:
+-		Kademlia::CKademlia::Start();
++		if (!theApp.m_pIPFilterUpdater->RefuseWhileWaiting())
++			Kademlia::CKademlia::Start();
+ 		break;
+ 	case WEBGUIIA_KAD_STOP:
+ 		Kademlia::CKademlia::Stop();
+@@ -3807,6 +3842,20 @@ void CemuleDlg::SetTaskbarIconColor()
+ 	thePrefs.SetStatsColor(11, ((bBrightTaskbarIconSpeed || bTransparent) ? RGB(255, 255, 255) : RGB(0, 0, 0)));
+ }
+ 
++LRESULT CemuleDlg::OnIPFilterChecked(WPARAM, LPARAM)
++{
++	if (theApp.m_pIPFilterUpdater != NULL && !theApp.IsClosing())
++		theApp.m_pIPFilterUpdater->OnChecked();
++	return 0;
++}
++
++LRESULT CemuleDlg::OnIPFilterRead(WPARAM, LPARAM)
++{
++	if (theApp.m_pIPFilterUpdater != NULL && !theApp.IsClosing())
++		theApp.m_pIPFilterUpdater->OnRead();
++	return 0;
++}
++
+ LRESULT CemuleDlg::OnFirewallState(WPARAM, LPARAM)
+ {
+ 	if (theApp.m_pFirewallCheck == NULL || theApp.IsClosing())
+diff --git a/srchybrid/EmuleDlg.h b/srchybrid/EmuleDlg.h
+index 4b2caf4..cf0ed95 100644
+--- a/srchybrid/EmuleDlg.h
++++ b/srchybrid/EmuleDlg.h
+@@ -125,6 +125,7 @@ public:
+ 	CString	GetDownDatarateString(UINT uDownDatarate = UINT_MAX);
+ 
+ 	void StopTimer();
++	void ResumeStartup();
+ 	void DoVersioncheck(bool manual);
+ 	void ApplyHyperTextFont(LPLOGFONT pFont);
+ 	void ApplyLogFont(LPLOGFONT pFont);
+@@ -216,6 +217,13 @@ protected:
+ 
+ 	// Startup Timer
+ 	UINT_PTR m_hTimer;
++	enum : uint8
++	{
++		DOWNLOADS_NOT_LOADED,
++		DOWNLOADS_LOADED,
++		DOWNLOADS_FAILED
++	} m_eDownloads;
++	bool LoadDownloads();
+ 	static void CALLBACK StartupTimer(HWND hwnd, UINT uiMsg, UINT_PTR idEvent, DWORD dwTime) noexcept;
+ 
+ 	// UPnP TimeOutTimer
+@@ -317,6 +325,9 @@ protected:
+ 	afx_msg LRESULT OnUPnPResult(WPARAM wParam, LPARAM lParam);
+ 	// Windows Firewall
+ 	afx_msg LRESULT OnFirewallState(WPARAM, LPARAM);
++	// Update of the IP filter
++	afx_msg LRESULT OnIPFilterChecked(WPARAM, LPARAM);
++	afx_msg LRESULT OnIPFilterRead(WPARAM, LPARAM);
+ };
+ 
+ #ifdef _DEBUG
+diff --git a/srchybrid/HttpDownloadDlg.cpp b/srchybrid/HttpDownloadDlg.cpp
+index 8b04141..de09c13 100644
+--- a/srchybrid/HttpDownloadDlg.cpp
++++ b/srchybrid/HttpDownloadDlg.cpp
+@@ -201,6 +201,7 @@ END_MESSAGE_MAP()
+ 
+ CHttpDownloadDlg::CHttpDownloadDlg(CWnd *pParent /*=NULL*/)
+ 	: CDialog(CHttpDownloadDlg::IDD, pParent)
++	, m_bCheckLength()
+ 	, m_hInternetSession()
+ 	, m_hHttpConnection()
+ 	, m_hHttpFile()
+@@ -209,6 +210,7 @@ CHttpDownloadDlg::CHttpDownloadDlg(CWnd *pParent /*=NULL*/)
+ 	, m_nPort()
+ 	, m_bAbort()
+ 	, m_bSafeToClose()
++	, m_bNotModified()
+ {
+ 	//{{AFX_DATA_INIT(CHttpDownloadDlg)
+ 	//}}AFX_DATA_INIT
+@@ -423,6 +425,13 @@ void CHttpDownloadDlg::HandleThreadError(const CString &strIDError)
+ 	PostMessage(WM_HTTPDOWNLOAD_THREAD_FINISHED, 1);
+ }
+ 
++CString CHttpDownloadDlg::GetHeader(HINTERNET hHttpFile, DWORD dwInfoLevel)
++{
++	TCHAR szValue[256];
++	DWORD dwSize = sizeof szValue;
++	return CString(::HttpQueryInfo(hHttpFile, dwInfoLevel, szValue, &dwSize, NULL) ? szValue : _T(""));
++}
++
+ void CHttpDownloadDlg::DownloadThread()
+ {
+ 	ENCODING_INIT;
+@@ -502,6 +511,9 @@ void CHttpDownloadDlg::DownloadThread()
+ 	// some sites give unacceptably slow download if they don't see a well known user agent in the headers...
+ 	HttpAddRequestHeaders(m_hHttpFile, _T("User-Agent: Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.0; SLCC1)\r\n"), _UI32_MAX, HTTP_ADDREQ_FLAG_ADD);
+ 
++	if (!m_sConditionalHeaders.IsEmpty())
++		HttpAddRequestHeaders(m_hHttpFile, m_sConditionalHeaders, _UI32_MAX, HTTP_ADDREQ_FLAG_ADD);
++
+ //label used to jump to if we need to resend the request
+ resend:
+ 
+@@ -538,12 +550,21 @@ resend:
+ 		if (::InternetErrorDlg(GetSafeHwnd(), m_hHttpFile, ERROR_INTERNET_INCORRECT_PASSWORD, FLAGS_ERROR_UI_FILTER_FOR_ERRORS |
+ 			FLAGS_ERROR_UI_FLAGS_GENERATE_DATA | FLAGS_ERROR_UI_FLAGS_CHANGE_OPTIONS, NULL) == ERROR_INTERNET_FORCE_RETRY)
+ 			goto resend;
++	} else if (nStatusCode == HTTP_STATUS_NOT_MODIFIED && !m_sConditionalHeaders.IsEmpty()) {
++		m_bNotModified = true;
++		m_FileToWrite.Abort();	// closed, and still empty
++		::DeleteFile(m_sFileToDownloadInto);
++		PostMessage(WM_HTTPDOWNLOAD_THREAD_FINISHED);
++		return;
+ 	} else if (nStatusCode != HTTP_STATUS_OK) {
+ 		TRACE(_T("Failed to retrieve a HTTP 200 status, Status Code:%d\n"), nStatusCode);
+ 		HandleThreadErrorWithLastError(GetResString(IDS_HTTPDOWNLOAD_INVALID_HTTP_RESPONSE), nStatusCode);
+ 		return;
+ 	}
+ 
++	m_sETag = GetHeader(m_hHttpFile, HTTP_QUERY_ETAG);
++	m_sLastModified = GetHeader(m_hHttpFile, HTTP_QUERY_LAST_MODIFIED);
++
+ 	//Check to see if any encodings are supported
+ 	//  ENCODING_QUERY;
+ 	TCHAR szContentEncoding[32];
+@@ -610,6 +631,12 @@ resend:
+ 		}
+ 	} while (dwBytesRead && !m_bAbort);
+ 
++	// a connection that closes early is not an error for InternetReadFile
++	if (m_bCheckLength && !m_bAbort && bGotFileSize && !bEncodedWithGZIP && dwTotalBytesRead < dwFileSize) {
++		HandleThreadErrorWithLastError(GetResString(IDS_HTTPDOWNLOAD_ERROR_READFILE), ERROR_HANDLE_EOF);
++		return;
++	}
++
+ 	//clean up any encoding data before we return
+ 	ENCODING_CLEAN_UP;
+ 
+diff --git a/srchybrid/HttpDownloadDlg.h b/srchybrid/HttpDownloadDlg.h
+index 1f0396e..b27c695 100644
+--- a/srchybrid/HttpDownloadDlg.h
++++ b/srchybrid/HttpDownloadDlg.h
+@@ -34,8 +34,18 @@ public:
+ 	CString m_sFileToDownloadInto;
+ 	CString m_sUserName;
+ 	CString m_sPassword;
++	// For a file that is downloaded again and again. With If-None-Match and If-Modified-Since here,
++	// "304 Not Modified" closes the dialog with IDOK and nothing downloaded, see IsNotModified()
++	CString m_sConditionalHeaders;
++	bool m_bCheckLength;	// a file shorter than the server said is an error
+ 
+ 	const CString& GetError() const		{ return m_sError; }
++	bool IsNotModified() const			{ return m_bNotModified; }
++	// Of the downloaded file, as the server gave them; empty if it did not
++	const CString& GetETag() const		{ return m_sETag; }
++	const CString& GetLastModified() const	{ return m_sLastModified; }
++
++	static CString GetHeader(HINTERNET hHttpFile, DWORD dwInfoLevel);
+ 
+ protected:
+ 	//{{AFX_DATA(CHttpDownloadDlg)
+@@ -84,6 +94,8 @@ protected:
+ 
+ 	CFile			m_FileToWrite;
+ 	CString			m_sError;
++	CString			m_sETag;
++	CString			m_sLastModified;
+ 	CString			m_sServer;
+ 	CString			m_sObject;
+ 	CString			m_sFilename;
+@@ -95,4 +107,5 @@ protected:
+ 	INTERNET_PORT	m_nPort;
+ 	std::atomic<bool>	m_bAbort;
+ 	bool			m_bSafeToClose;
++	bool			m_bNotModified;
+ };
+\ No newline at end of file
+diff --git a/srchybrid/IPFilter.cpp b/srchybrid/IPFilter.cpp
+index d5ef58c..7cda854 100644
+--- a/srchybrid/IPFilter.cpp
++++ b/srchybrid/IPFilter.cpp
+@@ -33,10 +33,12 @@ static char THIS_FILE[] = __FILE__;
+ 
+ #define	DFLT_FILTER_LEVEL	100 // default filter level if non specified
+ 
+-CIPFilter::CIPFilter()
++CIPFilter::CIPFilter(bool bLoad)
+ 	: m_pLastHit()
++	, m_bModified()
+ {
+-	LoadFromDefaultFile(false);
++	if (bLoad)
++		LoadFromDefaultFile(false);
+ }
+ 
+ CIPFilter::~CIPFilter()
+@@ -119,7 +121,7 @@ INT_PTR CIPFilter::AddFromFile(LPCTSTR pszFilePath, bool bShowResponse)
+ 				// Version 2: strings are UTF-8 encoded
+ 				uint8 nVersion;
+ 				if (fread(&nVersion, sizeof nVersion, 1, readFile) == 1 && (nVersion == 1 || nVersion == 2)) {
+-					while (!feof(readFile)) {
++					while (!feof(readFile) && !theApp.IsClosing()) {
+ 						CHAR szName[256];
+ 						unsigned iLen = 0;
+ 						for (;;) { // read until NUL or EOF
+@@ -155,7 +157,7 @@ INT_PTR CIPFilter::AddFromFile(LPCTSTR pszFilePath, bool bShowResponse)
+ 			} else {
+ 				CStringA sbuffer;
+ 				CHAR szBuffer[1024];
+-				while (fgets(szBuffer, _countof(szBuffer), readFile) != NULL) {
++				while (!theApp.IsClosing() && fgets(szBuffer, _countof(szBuffer), readFile) != NULL) {
+ 					++iLine;
+ 					sbuffer = szBuffer;
+ 					sbuffer.Trim(" \t\r\n");
+@@ -213,6 +215,8 @@ INT_PTR CIPFilter::AddFromFile(LPCTSTR pszFilePath, bool bShowResponse)
+ 			throw;
+ 		}
+ 		fclose(readFile);
++		if (theApp.IsClosing())
++			return 0;	// read in part by the thread of CIPFilterUpdater, nobody will use it
+ 
+ 		// sort the filter list by starting address of IP ranges
+ 		qsort(m_iplist.GetData(), m_iplist.GetCount(), sizeof(m_iplist[0]), CompareByStartIP);
+diff --git a/srchybrid/IPFilter.h b/srchybrid/IPFilter.h
+index 40f4c11..3ab7be6 100644
+--- a/srchybrid/IPFilter.h
++++ b/srchybrid/IPFilter.h
+@@ -44,7 +44,7 @@ typedef CTypedPtrArray<CPtrArray, SIPFilter*> CIPFilterArray;
+ class CIPFilter
+ {
+ public:
+-	CIPFilter();
++	explicit CIPFilter(bool bLoad);	// without loading it is empty, and is filled by AddFromFile()
+ 	~CIPFilter();
+ 
+ 	static CString GetDefaultFilePath();
+diff --git a/srchybrid/IPFilterUpdater.cpp b/srchybrid/IPFilterUpdater.cpp
+new file mode 100644
+index 0000000..fb6df3f
+--- /dev/null
++++ b/srchybrid/IPFilterUpdater.cpp
+@@ -0,0 +1,606 @@
++//this file is part of eMule
++//Copyright (C)2002-2026 Merkur ( strEmail.Format("%s@%s", "devteam", "emule-project.net") / https://www.emule-project.net )
++//
++//This program is free software; you can redistribute it and/or
++//modify it under the terms of the GNU General Public License
++//as published by the Free Software Foundation; either
++//version 2 of the License, or (at your option) any later version.
++//
++//This program is distributed in the hope that it will be useful,
++//but WITHOUT ANY WARRANTY; without even the implied warranty of
++//MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.	See the
++//GNU General Public License for more details.
++//
++//You should have received a copy of the GNU General Public License
++//along with this program; if not, write to the Free Software
++//Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
++#include "stdafx.h"
++#include <share.h>
++#include "emule.h"
++#include "IPFilterUpdater.h"
++#include "IPFilter.h"
++#include "HttpDownloadDlg.h"
++#include "OtherFunctions.h"
++#include "Preferences.h"
++#include "Opcodes.h"
++#include "ZipFile.h"
++#include "GZipFile.h"
++#include "RarFile.h"
++#include "emuledlg.h"
++#include "ServerWnd.h"
++#include "ServerListCtrl.h"
++#include "UserMsgs.h"
++#include "Exceptions.h"
++#include "Log.h"
++
++#ifdef _DEBUG
++#define new DEBUG_NEW
++#undef THIS_FILE
++static char THIS_FILE[] = __FILE__;
++#endif
++
++#define SLOW_NOTICE_TIME	SEC2MS(10)	// the user is told that it takes longer than expected
++#define CHECK_TIME_LIMIT	SEC2MS(30)	// eMule goes on with the filter it has
++// The longest silence of the server that is waited for. It is also how long closing eMule can take
++// under Wine, where closing the handle of a request does not end a call that waits for the network.
++#define NETWORK_TIMEOUT		SEC2MS(10)
++
++bool GetMimeType(LPCTSTR pszFilePath, CString &rstrMimeType);
++
++CIPFilterUpdater::CIPFilterUpdater()
++	: m_pCheckThread()
++	, m_pReadThread()
++	, m_uSlowTimer()
++	, m_uLimitTimer()
++	, m_bWaiting(!thePrefs.GetIPFilterUpdateURL().IsEmpty())
++	, m_bNewFileReady()
++	, m_bReadingNewFile()
++	, m_eResult(CHECK_FAILED)
++	, m_pNewFilter()
++	, m_bAbort()
++	, m_hSession()
++	, m_hConnection()
++	, m_hRequest()
++{
++}
++
++CIPFilterUpdater::~CIPFilterUpdater()
++{
++	Cancel();
++	EndThread(m_pCheckThread);
++	const bool bUnusedFile = m_bNewFileReady || m_eResult == CHECK_DOWNLOADED;
++	EndThread(m_pReadThread);
++	DeleteUnused(m_pNewFilter);
++	if (bUnusedFile)
++		(void)::DeleteFile(GetNewFilePath());
++}
++
++void CIPFilterUpdater::Cancel()
++{
++	EndTimer(m_uSlowTimer);
++	EndTimer(m_uLimitTimer);
++	m_bAbort = true;
++	CloseHandles();
++}
++
++///////////////////////////////////////////////////////////////////////////////
++// The sequence, on the main thread
++
++void CIPFilterUpdater::Start()
++{
++	if (!m_bWaiting)
++		return;
++	VERIFY((m_uSlowTimer = ::SetTimer(NULL, 0, SLOW_NOTICE_TIME, SlowTimer)) != 0);
++	if (IsDue()) {
++		AddLogLine(true, GetResString(IDS_IPFILTER_CHECKING));
++		m_sURL = thePrefs.GetIPFilterUpdateURL();
++		m_sConditionalHeaders = GetConditionalHeaders(m_sURL);
++		m_pCheckThread = StartThread(CheckProc);
++		if (m_pCheckThread != NULL) {
++			VERIFY((m_uLimitTimer = ::SetTimer(NULL, 0, CHECK_TIME_LIMIT, LimitTimer)) != 0);
++			return;
++		}
++		LogWarning(LOG_STATUSBAR, GetResString(IDS_DWLIPFILTERFAILED));
++	} else
++		DebugLog(_T("IP filter: the server was asked less than %u day(s) ago, it is not asked now"), thePrefs.GetIPFilterUpdateDays());
++	Continue();
++}
++
++// What comes next, whenever something has ended
++void CIPFilterUpdater::Continue()
++{
++	if (m_pReadThread != NULL)
++		return;	// FinishReading() comes back here
++	if (m_bNewFileReady) {
++		m_bNewFileReady = false;
++		StartReading(true);
++	} else if (m_bWaiting)
++		StartReading(false);
++}
++
++void CIPFilterUpdater::OnChecked()
++{
++	if (m_pCheckThread == NULL)
++		return;
++	EndThread(m_pCheckThread);
++	EndTimer(m_uLimitTimer);
++	switch (m_eResult) {
++	case CHECK_DOWNLOADED:
++		m_bNewFileReady = true;
++		break;
++	case CHECK_NOT_MODIFIED:
++		thePrefs.SetIPFilterChecked();
++		AddLogLine(true, GetResString(IDS_IPFILTER_UPTODATE));
++		break;
++	case CHECK_FAILED:
++	default:
++		LogWarning(LOG_STATUSBAR, _T("%s: %s"), (LPCTSTR)GetResString(IDS_DWLIPFILTERFAILED), (LPCTSTR)m_sError);
++	}
++	Continue();
++}
++
++void CIPFilterUpdater::StartReading(bool bNewFile)
++{
++	if (m_bWaiting)
++		AddLogLine(true, GetResString(IDS_IPFILTER_LOADING));
++	m_bReadingNewFile = bNewFile;
++	m_pReadThread = StartThread(ReadProc);
++	if (m_pReadThread == NULL) {
++		m_pNewFilter = ReadFilter(bNewFile ? GetNewFilePath() : CIPFilter::GetDefaultFilePath(), false);
++		FinishReading();
++	}
++}
++
++void CIPFilterUpdater::OnRead()
++{
++	if (m_pReadThread != NULL)
++		FinishReading();
++}
++
++void CIPFilterUpdater::FinishReading()
++{
++	EndThread(m_pReadThread);
++	// what the reading has logged comes before what is logged here
++	theApp.HandleDebugLogQueue();
++	theApp.HandleLogQueue();
++
++	CIPFilter *pNewFilter = m_pNewFilter;
++	m_pNewFilter = NULL;
++	bool bLoaded = true;
++	if (m_bReadingNewFile) {
++		m_eResult = CHECK_FAILED;	// the new file is used up, one way or the other
++		CString sError;
++		bLoaded = Install(pNewFilter, m_sURL, m_sETag, m_sDate, sError);
++		if (bLoaded)
++			AddLogLine(true, GetResString(IDS_IPFILTER_UPDATED));
++		else
++			LogWarning(LOG_STATUSBAR, _T("%s: %s"), (LPCTSTR)GetResString(IDS_DWLIPFILTERFAILED), (LPCTSTR)sError);
++	} else if (pNewFilter != NULL)
++		ReplaceFilter(pNewFilter);
++
++	if (bLoaded && m_bWaiting)
++		EndWait();
++	Continue();
++}
++
++void CIPFilterUpdater::EndWait()
++{
++	m_bWaiting = false;
++	EndTimer(m_uSlowTimer);
++	theApp.emuledlg->ResumeStartup();
++}
++
++bool CIPFilterUpdater::RefuseWhileWaiting() const
++{
++	if (m_bWaiting)
++		AddLogLine(true, GetResString(IDS_IPFILTER_BUSY));
++	return m_bWaiting;
++}
++
++bool CIPFilterUpdater::RefuseWhileBusy() const
++{
++	if (!m_bWaiting && m_pCheckThread == NULL && m_pReadThread == NULL)
++		return false;
++	AddLogLine(true, GetResString(IDS_IPFILTER_BUSY));
++	return true;
++}
++
++void CALLBACK CIPFilterUpdater::SlowTimer(HWND /*hwnd*/, UINT /*uiMsg*/, UINT_PTR /*idEvent*/, DWORD /*dwTime*/) noexcept
++{
++	// NOTE: Always handle all type of MFC exceptions in TimerProcs - otherwise we'll get mem leaks
++	try {
++		CIPFilterUpdater *pThis = theApp.m_pIPFilterUpdater;
++		if (pThis == NULL || theApp.IsClosing())
++			return;
++		EndTimer(pThis->m_uSlowTimer);
++		if (pThis->m_bWaiting)
++			AddLogLine(true, GetResString(IDS_IPFILTER_SLOW));
++	}
++	CATCH_DFLT_EXCEPTIONS(_T("CIPFilterUpdater::SlowTimer"))
++}
++
++void CALLBACK CIPFilterUpdater::LimitTimer(HWND /*hwnd*/, UINT /*uiMsg*/, UINT_PTR /*idEvent*/, DWORD /*dwTime*/) noexcept
++{
++	// NOTE: Always handle all type of MFC exceptions in TimerProcs - otherwise we'll get mem leaks
++	try {
++		CIPFilterUpdater *pThis = theApp.m_pIPFilterUpdater;
++		if (pThis == NULL || theApp.IsClosing())
++			return;
++		EndTimer(pThis->m_uLimitTimer);
++		LogWarning(LOG_STATUSBAR, GetResString(IDS_IPFILTER_TIMEOUT), CHECK_TIME_LIMIT / SEC2MS(1));
++		pThis->Continue();
++	}
++	CATCH_DFLT_EXCEPTIONS(_T("CIPFilterUpdater::LimitTimer"))
++}
++
++CWinThread* CIPFilterUpdater::StartThread(AFX_THREADPROC pfnThreadProc)
++{
++	CWinThread *pThread = AfxBeginThread(pfnThreadProc, this, THREAD_PRIORITY_NORMAL, 0, CREATE_SUSPENDED);
++	if (pThread != NULL) {
++		pThread->m_bAutoDelete = FALSE;
++		pThread->ResumeThread();
++	}
++	return pThread;
++}
++
++void CIPFilterUpdater::EndThread(CWinThread *&rpThread)
++{
++	if (rpThread != NULL) {
++		::WaitForSingleObject(rpThread->m_hThread, INFINITE);
++		delete rpThread;
++		rpThread = NULL;
++	}
++}
++
++void CIPFilterUpdater::EndTimer(UINT_PTR &ruTimer)
++{
++	if (ruTimer != 0) {
++		VERIFY(::KillTimer(NULL, ruTimer));
++		ruTimer = 0;
++	}
++}
++
++///////////////////////////////////////////////////////////////////////////////
++// The files and the filter
++
++CString CIPFilterUpdater::GetDownloadPath()
++{
++	return CIPFilter::GetDefaultFilePath() + _T(".download.tmp");
++}
++
++CString CIPFilterUpdater::GetNewFilePath()
++{
++	return CIPFilter::GetDefaultFilePath() + _T(".new.tmp");
++}
++
++bool CIPFilterUpdater::HasFilterFile()
++{
++	WIN32_FILE_ATTRIBUTE_DATA attr;
++	return ::GetFileAttributesEx(CIPFilter::GetDefaultFilePath(), GetFileExInfoStandard, &attr)
++		&& (attr.nFileSizeLow != 0 || attr.nFileSizeHigh != 0);
++}
++
++bool CIPFilterUpdater::IsDue()
++{
++	if (!HasFilterFile() || thePrefs.GetIPFilterFileURL() != thePrefs.GetIPFilterUpdateURL())
++		return true;
++	const time_t tNow = time(NULL);
++	const time_t tLast = thePrefs.GetIPFilterLastCheck();
++	return tNow < tLast || tNow - tLast >= DAY2S(static_cast<time_t>(thePrefs.GetIPFilterUpdateDays()));
++}
++
++// The headers that make the server answer "304 Not Modified" as long as it has the file that is
++// installed here. Empty when that file came from another address, or is no longer there.
++CString CIPFilterUpdater::GetConditionalHeaders(const CString &sURL)
++{
++	CString sHeaders;
++	if (sURL == thePrefs.GetIPFilterFileURL() && HasFilterFile()) {
++		if (!thePrefs.GetIPFilterFileETag().IsEmpty())
++			sHeaders.AppendFormat(_T("If-None-Match: %s\r\n"), (LPCTSTR)thePrefs.GetIPFilterFileETag());
++		if (!thePrefs.GetIPFilterFileDate().IsEmpty())
++			sHeaders.AppendFormat(_T("If-Modified-Since: %s\r\n"), (LPCTSTR)thePrefs.GetIPFilterFileDate());
++	}
++	return sHeaders;
++}
++
++// Makes GetNewFilePath() of the downloaded file, which can be the filter itself or an archive of it
++bool CIPFilterUpdater::Extract(CString &rsError)
++{
++	const CString &sDownload(GetDownloadPath());
++	const CString &sNewFile(GetNewFilePath());
++	(void)::DeleteFile(sNewFile);	// CZIPFile does not write over a file
++
++	CString strMimeType;
++	GetMimeType(sDownload, strMimeType);
++
++	bool bExtracted = false;
++	CZIPFile zip;
++	CGZIPFile gz;
++	if (zip.Open(sDownload)) {
++		CZIPFile::File *zfile = zip.GetFile(_T("ipfilter.dat"));
++		if (zfile == NULL) {
++			zfile = zip.GetFile(_T("guarding.p2p"));
++			if (zfile == NULL)
++				zfile = zip.GetFile(_T("guardian.p2p"));
++		}
++		if (zfile == NULL)
++			rsError.Format(GetResString(IDS_ERR_IPFILTERCONTENTERR), (LPCTSTR)sDownload);
++		else {
++			bExtracted = zfile->Extract(sNewFile);
++			if (!bExtracted)
++				rsError.Format(GetResString(IDS_ERR_IPFILTERZIPEXTR), (LPCTSTR)sDownload);
++		}
++		zip.Close();
++	} else if (strMimeType.CompareNoCase(_T("application/x-rar-compressed")) == 0) {
++		CRARFile rar;
++		if (rar.Open(sDownload)) {
++			CString strFile;
++			if (rar.GetNextFile(strFile)
++				&& (strFile.CompareNoCase(_T("ipfilter.dat")) == 0
++					|| strFile.CompareNoCase(_T("guarding.p2p")) == 0
++					|| strFile.CompareNoCase(_T("guardian.p2p")) == 0))
++			{
++				bExtracted = rar.Extract(sNewFile);
++				if (!bExtracted)
++					rsError.Format(_T("Failed to extract IP filter file from RAR file \"%s\"."), (LPCTSTR)sDownload);
++			} else
++				rsError.Format(_T("Failed to find IP filter file \"guarding.p2p\" or \"ipfilter.dat\" in RAR file \"%s\"."), (LPCTSTR)sDownload);
++			rar.Close();
++		} else
++			rsError.Format(_T("Failed to open file \"%s\".\r\n\r\nInvalid file format?\r\n\r\n%s"), (LPCTSTR)sDownload, CRARFile::sUnrar_download);
++	} else if (gz.Open(sDownload)) {
++		bExtracted = gz.Extract(sNewFile);
++		if (!bExtracted)
++			rsError.Format(GetResString(IDS_ERR_IPFILTERZIPEXTR), (LPCTSTR)sDownload);
++		gz.Close();
++	} else {
++		// Check first lines of downloaded file for potential HTML content (e.g. 404 error pages)
++		FILE *fp = _tfsopen(sDownload, _T("rb"), _SH_DENYWR);
++		if (fp) {
++			char szBuff[16384];
++			size_t iRead = fread(szBuff, 1, sizeof szBuff - 1, fp);
++			fclose(fp);
++			szBuff[iRead] = '\0';
++
++			const char *pc = szBuff;
++			while (*pc && *pc <= ' ')
++				++pc;
++			bExtracted = *pc != '\0' && _strnicmp(pc, "<html", 5) != 0 && _strnicmp(pc, "<xml", 4) != 0 && _strnicmp(pc, "<!doc", 5) != 0;
++		}
++		if (!bExtracted)
++			rsError = GetResString(IDS_HTTPDOWNLOAD_INVALID_SERVER_RESPONSE);
++		else if (!::MoveFileEx(sDownload, sNewFile, MOVEFILE_REPLACE_EXISTING)) {
++			rsError = GetErrorMessage(::GetLastError());
++			bExtracted = false;
++		}
++	}
++	if (!bExtracted)
++		(void)::DeleteFile(sNewFile);
++	(void)::DeleteFile(sDownload);
++	return bExtracted;
++}
++
++// Reads a filter into a list of its own; NULL if it cannot be read
++CIPFilter* CIPFilterUpdater::ReadFilter(const CString &sFilePath, bool bShowResponse)
++{
++	CIPFilter *pFilter = new CIPFilter(false);
++	try {
++		pFilter->AddFromFile(sFilePath, bShowResponse);
++		return pFilter;
++	} catch (CException *ex) {
++		DebugLogCaughtException(__FUNCTION__, ex);
++		ex->Delete();
++	} catch (...) {
++		DebugLogCaughtException(__FUNCTION__);
++	}
++	DeleteUnused(pFilter);
++	return NULL;
++}
++
++CIPFilter* CIPFilterUpdater::ExtractAndRead(CString &rsError)
++{
++	return Extract(rsError) ? ReadFilter(GetNewFilePath(), true) : NULL;
++}
++
++// Puts the new file, read into pNewFilter, in the place of ipfilter.dat and the filter in use.
++// A file without any valid range changes nothing. pNewFilter is taken over.
++bool CIPFilterUpdater::Install(CIPFilter *pNewFilter, const CString &sURL, const CString &sETag, const CString &sDate, CString &rsError)
++{
++	if (pNewFilter == NULL || pNewFilter->GetIPFilter().IsEmpty()) {
++		if (rsError.IsEmpty())
++			rsError.Format(GetResString(IDS_IPFILTERLOADED), 0);
++	} else if (!::MoveFileEx(GetNewFilePath(), CIPFilter::GetDefaultFilePath(), MOVEFILE_REPLACE_EXISTING))
++		rsError = GetErrorMessage(::GetLastError());
++	else {
++		ReplaceFilter(pNewFilter);
++		thePrefs.SetIPFilterFile(sURL, sETag, sDate);
++		return true;
++	}
++	DeleteUnused(pNewFilter);
++	(void)::DeleteFile(GetNewFilePath());
++	return false;
++}
++
++void CIPFilterUpdater::ReplaceFilter(CIPFilter *pNewFilter)
++{
++	CIPFilter *pOldFilter = theApp.ipfilter;
++	theApp.ipfilter = pNewFilter;
++	DeleteUnused(pOldFilter);
++	if (thePrefs.GetFilterServerByIP())
++		theApp.emuledlg->serverwnd->serverlistctrl.RemoveAllFilteredServers();
++}
++
++void CIPFilterUpdater::DeleteUnused(CIPFilter *pFilter)
++{
++	if (pFilter != NULL) {
++		pFilter->SetModified(false);	// or it would be saved over ipfilter.dat
++		delete pFilter;
++	}
++}
++
++///////////////////////////////////////////////////////////////////////////////
++// The threads
++
++UINT AFX_CDECL CIPFilterUpdater::CheckProc(LPVOID pParam)
++{
++	DbgSetThreadName("IPFilterCheck");
++	InitThreadLocale();
++	static_cast<CIPFilterUpdater*>(pParam)->Check();
++	::PostMessage(theApp.emuledlg->m_hWnd, UM_IPFILTER_CHECKED, 0, 0);
++	return 0;
++}
++
++UINT AFX_CDECL CIPFilterUpdater::ReadProc(LPVOID pParam)
++{
++	DbgSetThreadName("IPFilterRead");
++	InitThreadLocale();
++	CIPFilterUpdater *pThis = static_cast<CIPFilterUpdater*>(pParam);
++	pThis->m_pNewFilter = ReadFilter(pThis->m_bReadingNewFile ? GetNewFilePath() : CIPFilter::GetDefaultFilePath(), false);
++	::PostMessage(theApp.emuledlg->m_hWnd, UM_IPFILTER_READ, 0, 0);
++	return 0;
++}
++
++void CIPFilterUpdater::Check()
++{
++	ECheckResult eResult = CHECK_FAILED;
++	try {
++		eResult = Download();
++		if (eResult == CHECK_DOWNLOADED && !Extract(m_sError))
++			eResult = CHECK_FAILED;
++	} catch (CException *ex) {
++		m_sError = CExceptionStr(*ex);
++		ex->Delete();
++		eResult = CHECK_FAILED;
++	} catch (...) {
++		DebugLogCaughtException(__FUNCTION__);
++		eResult = CHECK_FAILED;
++	}
++	CloseHandles();
++	(void)::DeleteFile(GetDownloadPath());
++	m_eResult = eResult;
++}
++
++// The same request as CHttpDownloadDlg makes, without a window: a server or a proxy that asks for
++// a password is an error here
++CIPFilterUpdater::ECheckResult CIPFilterUpdater::Download()
++{
++	CString sURL(m_sURL), sServer, sObject;
++	DWORD dwServiceType;
++	INTERNET_PORT nPort;
++	if (!AfxParseURL(sURL, dwServiceType, sServer, sObject, nPort)) {
++		sURL.Insert(0, _T("http://"));
++		if (!AfxParseURL(sURL, dwServiceType, sServer, sObject, nPort))
++			return Fail(IDS_HTTPDOWNLOAD_FAIL_CONNECT_SERVER, ERROR_INTERNET_INVALID_URL);
++	}
++	if (dwServiceType != AFX_INET_SERVICE_HTTP && dwServiceType != AFX_INET_SERVICE_HTTPS)
++		return Fail(IDS_HTTPDOWNLOAD_FAIL_CONNECT_SERVER, ERROR_INTERNET_UNRECOGNIZED_SCHEME);
++
++	const HINTERNET hSession = ::InternetOpen(AfxGetAppName(), INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
++	if (!KeepHandle(m_hSession, hSession))
++		return Fail(IDS_HTTPDOWNLOAD_GENERIC_ERROR, ::GetLastError());
++	const HINTERNET hConnection = ::InternetConnect(hSession, sServer, nPort, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
++	if (!KeepHandle(m_hConnection, hConnection))
++		return Fail(IDS_HTTPDOWNLOAD_FAIL_CONNECT_SERVER, ::GetLastError());
++
++	DWORD dwFlags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_DONT_CACHE | INTERNET_FLAG_KEEP_CONNECTION | INTERNET_FLAG_NO_UI;
++	if (dwServiceType == AFX_INET_SERVICE_HTTPS)
++		dwFlags |= INTERNET_FLAG_SECURE;
++	static LPCTSTR ppszAcceptTypes[2] = {_T("*/*"), NULL};
++	const HINTERNET hRequest = ::HttpOpenRequest(hConnection, NULL, sObject, NULL, NULL, ppszAcceptTypes, dwFlags, 0);
++	if (!KeepHandle(m_hRequest, hRequest))
++		return Fail(IDS_HTTPDOWNLOAD_FAIL_CONNECT_SERVER, ::GetLastError());
++
++	DWORD dwTimeout = NETWORK_TIMEOUT;
++	static const DWORD adwTimeouts[] = {INTERNET_OPTION_CONNECT_TIMEOUT, INTERNET_OPTION_SEND_TIMEOUT, INTERNET_OPTION_RECEIVE_TIMEOUT};
++	for (unsigned i = 0; i < _countof(adwTimeouts); ++i) {
++		::InternetSetOption(hSession, adwTimeouts[i], &dwTimeout, sizeof dwTimeout);
++		::InternetSetOption(hRequest, adwTimeouts[i], &dwTimeout, sizeof dwTimeout);
++	}
++
++	BOOL bDecoding = TRUE;	// WinINet unpacks what the server compresses on the fly
++	if (::InternetSetOption(hRequest, INTERNET_OPTION_HTTP_DECODING, &bDecoding, sizeof bDecoding))
++		::HttpAddRequestHeaders(hRequest, _T("Accept-Encoding: gzip\r\n"), _UI32_MAX, HTTP_ADDREQ_FLAG_ADD);
++	::HttpAddRequestHeaders(hRequest, _T("User-Agent: Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.0; SLCC1)\r\n"), _UI32_MAX, HTTP_ADDREQ_FLAG_ADD);
++	if (!m_sConditionalHeaders.IsEmpty())
++		::HttpAddRequestHeaders(hRequest, m_sConditionalHeaders, _UI32_MAX, HTTP_ADDREQ_FLAG_ADD);
++
++	if (!::HttpSendRequest(hRequest, NULL, 0, NULL, 0))
++		return Fail(IDS_HTTPDOWNLOAD_FAIL_CONNECT_SERVER, ::GetLastError());
++
++	DWORD dwStatusCode = 0;
++	DWORD dwSize = sizeof dwStatusCode;
++	if (!::HttpQueryInfo(hRequest, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &dwStatusCode, &dwSize, NULL)) {
++		m_sError = GetResString(IDS_HTTPDOWNLOAD_INVALID_SERVER_RESPONSE);
++		return CHECK_FAILED;
++	}
++	if (dwStatusCode == HTTP_STATUS_NOT_MODIFIED && !m_sConditionalHeaders.IsEmpty())
++		return CHECK_NOT_MODIFIED;
++	if (dwStatusCode != HTTP_STATUS_OK) {
++		m_sError.Format(_T("%s (%lu)"), (LPCTSTR)GetResString(IDS_HTTPDOWNLOAD_INVALID_HTTP_RESPONSE), dwStatusCode);
++		return CHECK_FAILED;
++	}
++	m_sETag = CHttpDownloadDlg::GetHeader(hRequest, HTTP_QUERY_ETAG);
++	m_sDate = CHttpDownloadDlg::GetHeader(hRequest, HTTP_QUERY_LAST_MODIFIED);
++
++	DWORD dwLength = 0;	// stays 0 if it is not known, or is not that of the unpacked data
++	dwSize = sizeof dwLength;
++	if (!CHttpDownloadDlg::GetHeader(hRequest, HTTP_QUERY_CONTENT_ENCODING).IsEmpty()
++		|| !::HttpQueryInfo(hRequest, HTTP_QUERY_CONTENT_LENGTH | HTTP_QUERY_FLAG_NUMBER, &dwLength, &dwSize, NULL))
++	{
++		dwLength = 0;
++	}
++
++	CFile file;
++	if (!file.Open(GetDownloadPath(), CFile::modeCreate | CFile::modeWrite | CFile::shareDenyWrite)) {
++		m_sError.Format(GetResString(IDS_HTTPDOWNLOAD_FAIL_FILE_OPEN), (LPCTSTR)GetErrorMessage(::GetLastError()));
++		return CHECK_FAILED;
++	}
++	ULONGLONG ullRead = 0;
++	for (;;) {
++		BYTE aucBuffer[16384];
++		DWORD dwRead;
++		if (!::InternetReadFile(hRequest, aucBuffer, sizeof aucBuffer, &dwRead))
++			return Fail(IDS_HTTPDOWNLOAD_ERROR_READFILE, ::GetLastError());
++		if (m_bAbort)
++			return CHECK_FAILED;
++		if (dwRead == 0)
++			break;
++		file.Write(aucBuffer, dwRead);
++		ullRead += dwRead;
++	}
++	file.Close();
++	// a connection that closes early is not an error for InternetReadFile
++	return (ullRead < dwLength) ? Fail(IDS_HTTPDOWNLOAD_ERROR_READFILE, ERROR_HANDLE_EOF) : CHECK_DOWNLOADED;
++}
++
++CIPFilterUpdater::ECheckResult CIPFilterUpdater::Fail(UINT uFormatID, DWORD dwError)
++{
++	CString sReason;
++	if (dwError >= INTERNET_ERROR_BASE && dwError <= INTERNET_ERROR_LAST)
++		GetModuleErrorString(dwError, sReason, _T("wininet"));
++	else
++		GetSystemErrorString(dwError, sReason);
++	m_sError.Format(GetResString(uFormatID), (LPCTSTR)sReason);
++	return CHECK_FAILED;
++}
++
++// The handles are kept where Cancel() can close them while a call is using them
++bool CIPFilterUpdater::KeepHandle(HINTERNET &rhKept, HINTERNET hNew)
++{
++	if (hNew == NULL)
++		return false;
++	CSingleLock lock(&m_csHandles, TRUE);
++	rhKept = hNew;
++	return !m_bAbort;
++}
++
++void CIPFilterUpdater::CloseHandles()
++{
++	CSingleLock lock(&m_csHandles, TRUE);
++	HINTERNET *const aphKept[] = {&m_hRequest, &m_hConnection, &m_hSession};
++	for (unsigned i = 0; i < _countof(aphKept); ++i)
++		if (*aphKept[i] != NULL) {
++			::InternetCloseHandle(*aphKept[i]);
++			*aphKept[i] = NULL;
++		}
++}
+diff --git a/srchybrid/IPFilterUpdater.h b/srchybrid/IPFilterUpdater.h
+new file mode 100644
+index 0000000..2805342
+--- /dev/null
++++ b/srchybrid/IPFilterUpdater.h
+@@ -0,0 +1,116 @@
++//this file is part of eMule
++//Copyright (C)2002-2026 Merkur ( strEmail.Format("%s@%s", "devteam", "emule-project.net") / https://www.emule-project.net )
++//
++//This program is free software; you can redistribute it and/or
++//modify it under the terms of the GNU General Public License
++//as published by the Free Software Foundation; either
++//version 2 of the License, or (at your option) any later version.
++//
++//This program is distributed in the hope that it will be useful,
++//but WITHOUT ANY WARRANTY; without even the implied warranty of
++//MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.	See the
++//GNU General Public License for more details.
++//
++//You should have received a copy of the GNU General Public License
++//along with this program; if not, write to the Free Software
++//Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
++#pragma once
++#include <atomic>
++#include <afxinet.h>
++
++class CIPFilter;
++
++// Updates ipfilter.dat at startup, before eMule connects, from the address set as
++// IPFilterUpdateURL in preferences.ini; with no address there it does nothing, and CIPFilter reads
++// the file as it always did. The server is asked again only IPFilterUpdateDays days after the last
++// answer, and only for a file that differs from the one installed.
++// The check with its download and the reading of the filter run on a thread each. When one ends it
++// sends a message to the main window, and what comes next starts from there: nothing waits for a
++// fixed time. A check that is not over after 30 seconds holds the startup no longer: the filter in
++// use is loaded, and the new one takes its place when it arrives.
++// All of it is called from the main thread, except what is marked otherwise.
++class CIPFilterUpdater
++{
++public:
++	CIPFilterUpdater();
++	~CIPFilterUpdater();
++
++	void Start();
++	void Cancel();	// eMule is closing: ends what is running, the destructor waits for it
++
++	// At startup, until the filter is loaded: the server list and the network wait for it
++	bool IsWaiting() const								{ return m_bWaiting; }
++	// Asked before an action of the user: when they return true the user has been told to try later
++	bool RefuseWhileWaiting() const;	// what needs the network
++	bool RefuseWhileBusy() const;		// what works on the filter
++
++	void OnChecked();	// UM_IPFILTER_CHECKED
++	void OnRead();		// UM_IPFILTER_READ
++
++	// The steps in common with the "Load" button of Options > Security
++	static CString GetDownloadPath();
++	static CString GetConditionalHeaders(const CString &sURL);
++	static CIPFilter* ExtractAndRead(CString &rsError);
++	static bool Install(CIPFilter *pNewFilter, const CString &sURL, const CString &sETag, const CString &sDate, CString &rsError);
++
++private:
++	enum ECheckResult
++	{
++		CHECK_FAILED,
++		CHECK_NOT_MODIFIED,
++		CHECK_DOWNLOADED
++	};
++
++	static CString GetNewFilePath();
++	static bool HasFilterFile();
++	static bool IsDue();
++	static bool Extract(CString &rsError);					// any thread
++	static CIPFilter* ReadFilter(const CString &sFilePath, bool bShowResponse);	// any thread
++	static void ReplaceFilter(CIPFilter *pNewFilter);
++	static void DeleteUnused(CIPFilter *pFilter);
++
++	void Continue();
++	void StartReading(bool bNewFile);
++	void FinishReading();
++	void EndWait();
++
++	CWinThread* StartThread(AFX_THREADPROC pfnThreadProc);
++	static void EndThread(CWinThread *&rpThread);
++	static void EndTimer(UINT_PTR &ruTimer);
++	static void CALLBACK SlowTimer(HWND hwnd, UINT uiMsg, UINT_PTR idEvent, DWORD dwTime) noexcept;
++	static void CALLBACK LimitTimer(HWND hwnd, UINT uiMsg, UINT_PTR idEvent, DWORD dwTime) noexcept;
++
++	// on the threads
++	static UINT AFX_CDECL CheckProc(LPVOID pParam);
++	static UINT AFX_CDECL ReadProc(LPVOID pParam);
++	void Check();
++	ECheckResult Download();
++	ECheckResult Fail(UINT uFormatID, DWORD dwError);
++	bool KeepHandle(HINTERNET &rhKept, HINTERNET hNew);
++	void CloseHandles();
++
++	CWinThread	*m_pCheckThread;
++	CWinThread	*m_pReadThread;
++	UINT_PTR	m_uSlowTimer;
++	UINT_PTR	m_uLimitTimer;
++	bool		m_bWaiting;
++	bool		m_bNewFileReady;	// downloaded and extracted, still to be read
++	bool		m_bReadingNewFile;	// what m_pReadThread reads: the new file or ipfilter.dat
++
++	// set before the check thread starts
++	CString		m_sURL;
++	CString		m_sConditionalHeaders;
++	// set by the check thread, read once it has ended
++	ECheckResult m_eResult;
++	CString		m_sError;
++	CString		m_sETag;
++	CString		m_sDate;
++	// set by the read thread, read once it has ended
++	CIPFilter	*m_pNewFilter;
++
++	std::atomic<bool> m_bAbort;
++	CCriticalSection m_csHandles;	// guards the handles below
++	HINTERNET	m_hSession;
++	HINTERNET	m_hConnection;
++	HINTERNET	m_hRequest;
++};
+diff --git a/srchybrid/KademliaWnd.cpp b/srchybrid/KademliaWnd.cpp
+index 24555d4..e4579d7 100644
+--- a/srchybrid/KademliaWnd.cpp
++++ b/srchybrid/KademliaWnd.cpp
+@@ -29,6 +29,7 @@
+ #include "log.h"
+ #include "CustomAutoComplete.h"
+ #include "HttpDownloadDlg.h"
++#include "IPFilterUpdater.h"
+ #include "OtherFunctions.h"
+ #include "HelpIDs.h"
+ #include "DropDownButton.h"
+@@ -243,6 +244,8 @@ void CKademliaWnd::OnEnSetfocusBootstrapNodesdat()
+ 
+ void CKademliaWnd::OnBnClickedBootstrapbutton()
+ {
++	if (theApp.m_pIPFilterUpdater->RefuseWhileWaiting())
++		return;
+ 	if (IsDlgButtonChecked(IDC_RADIP)) {
+ 		CString strIP;
+ 		GetDlgItemText(IDC_BOOTSTRAPIP, strIP);
+@@ -434,6 +437,8 @@ void CKademliaWnd::ContactRef(const Kademlia::CContact *contact)
+ 
+ void CKademliaWnd::UpdateNodesDatFromURL(const CString &strURL)
+ {
++	if (theApp.m_pIPFilterUpdater->RefuseWhileWaiting())
++		return;
+ 	CString strTempFilename(thePrefs.GetMuleDirectory(EMULE_CONFIGDIR));
+ 	strTempFilename.AppendFormat(_T("temp-%lu-nodes.dat"), ::GetTickCount());
+ 
+diff --git a/srchybrid/PPgSecurity.cpp b/srchybrid/PPgSecurity.cpp
+index 671f38c..27a15ce 100644
+--- a/srchybrid/PPgSecurity.cpp
++++ b/srchybrid/PPgSecurity.cpp
+@@ -15,19 +15,16 @@
+ //along with this program; if not, write to the Free Software
+ //Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.
+ #include "stdafx.h"
+-#include <share.h>
+ #include "emule.h"
+ #include "PPgSecurity.h"
+ #include "OtherFunctions.h"
+ #include "IPFilter.h"
++#include "IPFilterUpdater.h"
+ #include "Preferences.h"
+ #include "CustomAutoComplete.h"
+ #include "HttpDownloadDlg.h"
+ #include "emuledlg.h"
+ #include "HelpIDs.h"
+-#include "ZipFile.h"
+-#include "GZipFile.h"
+-#include "RarFile.h"
+ #include "ServerWnd.h"
+ #include "ServerListCtrl.h"
+ 
+@@ -37,8 +34,6 @@
+ static char THIS_FILE[] = __FILE__;
+ #endif
+ 
+-bool GetMimeType(LPCTSTR pszFilePath, CString &rstrMimeType);
+-
+ #define	IPFILTERUPDATEURL_STRINGS_PROFILE	_T("AC_IPFilterUpdateURLs.dat")
+ 
+ IMPLEMENT_DYNAMIC(CPPgSecurity, CPropertyPage)
+@@ -186,6 +181,8 @@ void CPPgSecurity::Localize()
+ 
+ void CPPgSecurity::OnReloadIPFilter()
+ {
++	if (theApp.m_pIPFilterUpdater->RefuseWhileBusy())
++		return;
+ 	CWaitCursor curHourglass;
+ 	theApp.ipfilter->LoadFromDefaultFile();
+ 	if (thePrefs.GetFilterServerByIP())
+@@ -199,192 +196,45 @@ void CPPgSecurity::OnEditIPFilter()
+ 
+ void CPPgSecurity::OnLoadIPFFromURL()
+ {
+-	bool bHaveNewFilterFile = false;
+ 	CString url;
+ 	GetDlgItemText(IDC_UPDATEURL, url);
+-	if (!url.IsEmpty()) {
+-		// add entered URL to LRU list even if it's not yet known whether we can download from this URL (it's just more convenient this way)
+-		if (m_pacIPFilterURL && m_pacIPFilterURL->IsBound())
+-			m_pacIPFilterURL->AddItem(url, 0);
+-
+-		const CString &sConfDir(thePrefs.GetMuleDirectory(EMULE_CONFIGDIR));
+-		CString strTempFilePath;
+-		_tmakepathlimit(strTempFilePath.GetBuffer(MAX_PATH), NULL, sConfDir, DFLT_IPFILTER_FILENAME, _T("tmp"));
+-		strTempFilePath.ReleaseBuffer();
+-
+-		CHttpDownloadDlg dlgDownload;
+-		dlgDownload.m_strTitle = GetResString(IDS_DWL_IPFILTERFILE);
+-		dlgDownload.m_sURLToDownload = url;
+-		dlgDownload.m_sFileToDownloadInto = strTempFilePath;
+-		if (dlgDownload.DoModal() != IDOK) {
+-			(void)_tremove(strTempFilePath);
+-			CString strError(GetResString(IDS_DWLIPFILTERFAILED));
+-			if (!dlgDownload.GetError().IsEmpty())
+-				strError.AppendFormat(_T("\r\n\r\n%s"), (LPCTSTR)dlgDownload.GetError());
+-			AfxMessageBox(strError, MB_ICONERROR);
++	if (url.Trim().IsEmpty()) {
++		OnReloadIPFilter();
++		return;
++	}
++	if (theApp.m_pIPFilterUpdater->RefuseWhileBusy())
++		return;
++
++	// add entered URL to LRU list even if it's not yet known whether we can download from this URL (it's just more convenient this way)
++	if (m_pacIPFilterURL && m_pacIPFilterURL->IsBound())
++		m_pacIPFilterURL->AddItem(url, 0);
++
++	CHttpDownloadDlg dlgDownload;
++	dlgDownload.m_strTitle = GetResString(IDS_DWL_IPFILTERFILE);
++	dlgDownload.m_sURLToDownload = url;
++	dlgDownload.m_sFileToDownloadInto = CIPFilterUpdater::GetDownloadPath();
++	dlgDownload.m_sConditionalHeaders = CIPFilterUpdater::GetConditionalHeaders(url);
++	dlgDownload.m_bCheckLength = true;
++	CString strReason;
++	if (dlgDownload.DoModal() != IDOK) {
++		(void)::DeleteFile(dlgDownload.m_sFileToDownloadInto);
++		strReason = dlgDownload.GetError();
++	} else if (dlgDownload.IsNotModified()) {
++		thePrefs.SetIPFilterChecked();
++		LocMessageBox(IDS_IPFILTER_UPTODATE, MB_ICONINFORMATION);
++		return;
++	} else {
++		CWaitCursor curHourglass;
++		CIPFilter *pNewFilter = CIPFilterUpdater::ExtractAndRead(strReason);
++		if (CIPFilterUpdater::Install(pNewFilter, url, dlgDownload.GetETag(), dlgDownload.GetLastModified(), strReason))
+ 			return;
+-		}
+-
+-		CString strMimeType;
+-		GetMimeType(strTempFilePath, strMimeType);
+-
+-		bool bIsArchiveFile = false;
+-		bool bUncompressed = false;
+-		CZIPFile zip;
+-		if (zip.Open(strTempFilePath)) {
+-			bIsArchiveFile = true;
+-
+-			CZIPFile::File *zfile = zip.GetFile(_T("ipfilter.dat"));
+-			if (zfile == NULL) {
+-				zfile = zip.GetFile(_T("guarding.p2p"));
+-				if (zfile == NULL)
+-					zfile = zip.GetFile(_T("guardian.p2p"));
+-			}
+-			if (zfile) {
+-				CString strTempUnzipFilePath;
+-				_tmakepathlimit(strTempUnzipFilePath.GetBuffer(MAX_PATH), NULL, sConfDir, DFLT_IPFILTER_FILENAME, _T(".unzip.tmp"));
+-				strTempUnzipFilePath.ReleaseBuffer();
+-
+-				if (zfile->Extract(strTempUnzipFilePath)) {
+-					zip.Close();
+-
+-					if (_tremove(theApp.ipfilter->GetDefaultFilePath()) != 0)
+-						TRACE(_T("*** Error: Failed to remove default IP filter file \"%s\" - %s\n"), (LPCTSTR)theApp.ipfilter->GetDefaultFilePath(), _tcserror(errno));
+-					if (_trename(strTempUnzipFilePath, theApp.ipfilter->GetDefaultFilePath()) != 0)
+-						TRACE(_T("*** Error: Failed to rename uncompressed IP filter file \"%s\" to default IP filter file \"%s\" - %s\n"), (LPCTSTR)strTempUnzipFilePath, (LPCTSTR)theApp.ipfilter->GetDefaultFilePath(), _tcserror(errno));
+-					if (_tremove(strTempFilePath) != 0)
+-						TRACE(_T("*** Error: Failed to remove temporary IP filter file \"%s\" - %s\n"), (LPCTSTR)strTempFilePath, _tcserror(errno));
+-					bUncompressed = true;
+-					bHaveNewFilterFile = true;
+-				} else {
+-					CString strError;
+-					strError.Format(GetResString(IDS_ERR_IPFILTERZIPEXTR), (LPCTSTR)strTempFilePath);
+-					AfxMessageBox(strError, MB_ICONERROR);
+-				}
+-			} else {
+-				CString strError;
+-				strError.Format(GetResString(IDS_ERR_IPFILTERCONTENTERR), (LPCTSTR)strTempFilePath);
+-				AfxMessageBox(strError, MB_ICONERROR);
+-			}
+-
+-			zip.Close();
+-		} else if (strMimeType.CompareNoCase(_T("application/x-rar-compressed")) == 0) {
+-			bIsArchiveFile = true;
+-
+-			CRARFile rar;
+-			if (rar.Open(strTempFilePath)) {
+-				CString strFile;
+-				if (rar.GetNextFile(strFile)
+-					&& (strFile.CompareNoCase(_T("ipfilter.dat")) == 0
+-						|| strFile.CompareNoCase(_T("guarding.p2p")) == 0
+-						|| strFile.CompareNoCase(_T("guardian.p2p")) == 0))
+-				{
+-					CString strTempUnzipFilePath;
+-					_tmakepathlimit(strTempUnzipFilePath.GetBuffer(MAX_PATH), NULL, sConfDir, DFLT_IPFILTER_FILENAME, _T(".unzip.tmp"));
+-					strTempUnzipFilePath.ReleaseBuffer();
+-					if (rar.Extract(strTempUnzipFilePath)) {
+-						rar.Close();
+-
+-						if (_tremove(theApp.ipfilter->GetDefaultFilePath()) != 0)
+-							TRACE(_T("*** Error: Failed to remove default IP filter file \"%s\" - %s\n"), (LPCTSTR)theApp.ipfilter->GetDefaultFilePath(), _tcserror(errno));
+-						if (_trename(strTempUnzipFilePath, theApp.ipfilter->GetDefaultFilePath()) != 0)
+-							TRACE(_T("*** Error: Failed to rename uncompressed IP filter file \"%s\" to default IP filter file \"%s\" - %s\n"), (LPCTSTR)strTempUnzipFilePath, (LPCTSTR)theApp.ipfilter->GetDefaultFilePath(), _tcserror(errno));
+-						if (_tremove(strTempFilePath) != 0)
+-							TRACE(_T("*** Error: Failed to remove temporary IP filter file \"%s\" - %s\n"), (LPCTSTR)strTempFilePath, _tcserror(errno));
+-						bUncompressed = true;
+-						bHaveNewFilterFile = true;
+-					} else {
+-						CString strError;
+-						strError.Format(_T("Failed to extract IP filter file from RAR file \"%s\"."), (LPCTSTR)strTempFilePath);
+-						AfxMessageBox(strError, MB_ICONERROR);
+-					}
+-				} else {
+-					CString strError;
+-					strError.Format(_T("Failed to find IP filter file \"guarding.p2p\" or \"ipfilter.dat\" in RAR file \"%s\"."), (LPCTSTR)strTempFilePath);
+-					AfxMessageBox(strError, MB_ICONERROR);
+-				}
+-				rar.Close();
+-			} else {
+-				CString strError;
+-				strError.Format(_T("Failed to open file \"%s\".\r\n\r\nInvalid file format?\r\n\r\n%s"), (LPCTSTR)url, CRARFile::sUnrar_download);
+-				AfxMessageBox(strError, MB_ICONERROR);
+-			}
+-		} else {
+-			CGZIPFile gz;
+-			if (gz.Open(strTempFilePath)) {
+-				bIsArchiveFile = true;
+-
+-				CString strTempUnzipFilePath;
+-				_tmakepathlimit(strTempUnzipFilePath.GetBuffer(MAX_PATH), NULL, sConfDir, DFLT_IPFILTER_FILENAME, _T(".unzip.tmp"));
+-				strTempUnzipFilePath.ReleaseBuffer();
+-
+-				// add filename and extension of uncompressed file to temporary file
+-				const CString &strUncompressedFileName(gz.GetUncompressedFileName());
+-				if (!strUncompressedFileName.IsEmpty())
+-					strTempUnzipFilePath.AppendFormat(_T(".%s"), (LPCTSTR)strUncompressedFileName);
+-
+-				if (gz.Extract(strTempUnzipFilePath)) {
+-					gz.Close();
+-
+-					if (_tremove(theApp.ipfilter->GetDefaultFilePath()) != 0)
+-						TRACE(_T("*** Error: Failed to remove default IP filter file \"%s\" - %s\n"), (LPCTSTR)theApp.ipfilter->GetDefaultFilePath(), _tcserror(errno));
+-					if (_trename(strTempUnzipFilePath, theApp.ipfilter->GetDefaultFilePath()) != 0)
+-						TRACE(_T("*** Error: Failed to rename uncompressed IP filter file \"%s\" to default IP filter file \"%s\" - %s\n"), (LPCTSTR)strTempUnzipFilePath, (LPCTSTR)theApp.ipfilter->GetDefaultFilePath(), _tcserror(errno));
+-					if (_tremove(strTempFilePath) != 0)
+-						TRACE(_T("*** Error: Failed to remove temporary IP filter file \"%s\" - %s\n"), (LPCTSTR)strTempFilePath, _tcserror(errno));
+-					bUncompressed = true;
+-					bHaveNewFilterFile = true;
+-				} else {
+-					CString strError;
+-					strError.Format(GetResString(IDS_ERR_IPFILTERZIPEXTR), (LPCTSTR)strTempFilePath);
+-					AfxMessageBox(strError, MB_ICONERROR);
+-				}
+-			}
+-			gz.Close();
+-		}
+-
+-		if (!bIsArchiveFile && !bUncompressed) {
+-			// Check first lines of downloaded file for potential HTML content (e.g. 404 error pages)
+-			bool bValidIPFilterFile = true;
+-			FILE *fp = _tfsopen(strTempFilePath, _T("rb"), _SH_DENYWR);
+-			if (fp) {
+-				char szBuff[16384];
+-				size_t iRead = fread(szBuff, 1, sizeof szBuff - 1, fp);
+-				fclose(fp);
+-				if (iRead <= 0)
+-					bValidIPFilterFile = false;
+-				else {
+-					szBuff[iRead - 1] = '\0';
+-
+-					const char *pc = szBuff;
+-					while (*pc && *pc <= ' ')
+-						++pc;
+-					if (_strnicmp(pc, "<html", 5) == 0 || _strnicmp(pc, "<xml", 4) == 0 || _strnicmp(pc, "<!doc", 5) == 0)
+-						bValidIPFilterFile = false;
+-				}
+-			}
+-
+-			if (bValidIPFilterFile) {
+-				(void)_tremove(theApp.ipfilter->GetDefaultFilePath());
+-				VERIFY(_trename(strTempFilePath, theApp.ipfilter->GetDefaultFilePath()) == 0);
+-				bHaveNewFilterFile = true;
+-			} else
+-				LocMessageBox(IDS_DWLIPFILTERFAILED, MB_ICONERROR, 0);
+-		}
+ 	}
+ 
+-	if (url.IsEmpty() || bHaveNewFilterFile)
+-		OnReloadIPFilter();
+-
+-	// In case we received an invalid IP filter file (e.g. an 404 HTML page with HTTP status "OK"),
+-	// warn the user that there are no IP filters available any longer.
+-	if (bHaveNewFilterFile && theApp.ipfilter->GetIPFilter().IsEmpty()) {
+-		CString strLoaded;
+-		strLoaded.Format(GetResString(IDS_IPFILTERLOADED), theApp.ipfilter->GetIPFilter().GetCount());
+-		CString strError(GetResString(IDS_DWLIPFILTERFAILED));
+-		strError.AppendFormat(_T("\r\n\r\n%s"), (LPCTSTR)strLoaded);
+-		AfxMessageBox(strError, MB_ICONERROR);
+-	}
++	// the filter in use stays
++	CString strError(GetResString(IDS_DWLIPFILTERFAILED));
++	if (!strReason.IsEmpty())
++		strError.AppendFormat(_T("\r\n\r\n%s"), (LPCTSTR)strReason);
++	AfxMessageBox(strError, MB_ICONERROR);
+ }
+ 
+ void CPPgSecurity::OnDestroy()
+diff --git a/srchybrid/Preferences.cpp b/srchybrid/Preferences.cpp
+index 276aa11..430fafc 100644
+--- a/srchybrid/Preferences.cpp
++++ b/srchybrid/Preferences.cpp
+@@ -352,6 +352,12 @@ bool	CPreferences::msgonlyfriends;
+ bool	CPreferences::msgsecure;
+ bool	CPreferences::m_bUseChatCaptchas;
+ UINT	CPreferences::filterlevel;
++CString	CPreferences::m_strIPFilterUpdateURL;
++UINT	CPreferences::m_uIPFilterUpdateDays;
++CString	CPreferences::m_strIPFilterFileURL;
++CString	CPreferences::m_strIPFilterFileETag;
++CString	CPreferences::m_strIPFilterFileDate;
++time_t	CPreferences::m_tIPFilterLastCheck;
+ UINT	CPreferences::m_uFileBufferSize;
+ DWORD	CPreferences::m_uFileBufferTimeLimit;
+ INT_PTR	CPreferences::m_iQueueSize;
+@@ -1485,6 +1491,31 @@ UINT CPreferences::GetRecommendedMaxConnections()
+ 	return 500;
+ }
+ 
++void CPreferences::WriteIPFilterFile(CIni &ini)
++{
++	ini.WriteString(_T("IPFilterFileURL"), m_strIPFilterFileURL);
++	ini.WriteString(_T("IPFilterFileETag"), m_strIPFilterFileETag);
++	ini.WriteString(_T("IPFilterFileDate"), m_strIPFilterFileDate);
++	ini.WriteUInt64(_T("IPFilterLastCheck"), static_cast<ULONGLONG>(m_tIPFilterLastCheck));
++}
++
++void CPreferences::SetIPFilterFile(const CString &strURL, const CString &strETag, const CString &strDate)
++{
++	m_strIPFilterFileURL = strURL;
++	m_strIPFilterFileETag = strETag;
++	m_strIPFilterFileDate = strDate;
++	SetIPFilterChecked();
++}
++
++// Written to disk at once: after a crash the server is not asked again for the same file
++void CPreferences::SetIPFilterChecked()
++{
++	m_tIPFilterLastCheck = time(NULL);
++	prefsIni->SetSection(_T("eMule"));
++	WriteIPFilterFile(*prefsIni);
++	prefsIni->Store();
++}
++
+ void CPreferences::SavePreferences()
+ {
+ 	CIni &ini = *prefsIni;
+@@ -1695,6 +1726,9 @@ void CPreferences::SavePreferences()
+ 
+ 	ini.WriteInt(_T("VersionCheckLastAutomatic"), (int)versioncheckLastAutomatic);
+ 	ini.WriteInt(_T("FilterLevel"), filterlevel);
++	ini.WriteString(_T("IPFilterUpdateURL"), m_strIPFilterUpdateURL);
++	ini.WriteInt(_T("IPFilterUpdateDays"), m_uIPFilterUpdateDays);
++	WriteIPFilterFile(ini);
+ 
+ 	ini.WriteBool(_T("SecureIdent"), m_bUseSecureIdent);// change the name in future version to enable it by default
+ 	ini.WriteBool(_T("AdvancedSpamFilter"), m_bAdvancedSpamfilter);
+@@ -2025,6 +2059,13 @@ void CPreferences::LoadPreferences()
+ 	m_bTransflstRemain = ini.GetBool(_T("TransflstRemainOrder"), false);
+ 	filterserverbyip = ini.GetBool(_T("FilterServersByIP"), false);
+ 	filterlevel = ini.GetInt(_T("FilterLevel"), 127);
++	m_strIPFilterUpdateURL = ini.GetString(_T("IPFilterUpdateURL"), _T("")).Trim();
++	const int iUpdateDays = ini.GetInt(_T("IPFilterUpdateDays"), 5);
++	m_uIPFilterUpdateDays = (iUpdateDays >= 0 && iUpdateDays <= 365) ? iUpdateDays : 5;
++	m_strIPFilterFileURL = ini.GetString(_T("IPFilterFileURL"), _T(""));
++	m_strIPFilterFileETag = ini.GetString(_T("IPFilterFileETag"), _T(""));
++	m_strIPFilterFileDate = ini.GetString(_T("IPFilterFileDate"), _T(""));
++	m_tIPFilterLastCheck = static_cast<time_t>(ini.GetUInt64(_T("IPFilterLastCheck"), 0));
+ 	checkDiskspace = ini.GetBool(_T("CheckDiskspace"), false);
+ 	m_uMinFreeDiskSpace = ini.GetInt(_T("MinFreeDiskSpace"), 20 * 1024 * 1024);
+ 	m_bSparsePartFiles = ini.GetBool(_T("SparsePartFiles"), false);
+diff --git a/srchybrid/Preferences.h b/srchybrid/Preferences.h
+index 96269be..7ce1a7e 100644
+--- a/srchybrid/Preferences.h
++++ b/srchybrid/Preferences.h
+@@ -146,6 +146,7 @@ class CPreferences
+ 	friend class Wizard;
+ 
+ 	static CIni		*prefsIni;
++	static void		WriteIPFilterFile(CIni &ini);
+ 	static CIni		*skinsIni;
+ 	static LPCSTR	m_pszBindAddrA;
+ 	static LPCWSTR	m_pszBindAddrW;
+@@ -502,6 +503,12 @@ public:
+ 	static bool		m_bUseChatCaptchas;
+ 
+ 	static UINT		filterlevel;
++	static CString	m_strIPFilterUpdateURL;
++	static UINT		m_uIPFilterUpdateDays;
++	static CString	m_strIPFilterFileURL;
++	static CString	m_strIPFilterFileETag;
++	static CString	m_strIPFilterFileDate;
++	static time_t	m_tIPFilterLastCheck;
+ 	static UINT		m_uFileBufferSize;
+ 	static INT_PTR	m_iQueueSize;
+ 	static int		m_iCommitFiles;
+@@ -1161,6 +1168,16 @@ public:
+ 	static time_t	GetLastVC()							{ return versioncheckLastAutomatic; }
+ 	static void		UpdateLastVC();
+ 	static int		GetIPFilterLevel()					{ return filterlevel; }
++	// Update of ipfilter.dat at startup, see CIPFilterUpdater
++	static const CString& GetIPFilterUpdateURL()		{ return m_strIPFilterUpdateURL; }	// empty: off
++	static UINT		GetIPFilterUpdateDays()				{ return m_uIPFilterUpdateDays; }	// 0: at every startup
++	// The file installed last, as the server described it
++	static const CString& GetIPFilterFileURL()			{ return m_strIPFilterFileURL; }
++	static const CString& GetIPFilterFileETag()			{ return m_strIPFilterFileETag; }
++	static const CString& GetIPFilterFileDate()			{ return m_strIPFilterFileDate; }	// Last-Modified
++	static time_t	GetIPFilterLastCheck()				{ return m_tIPFilterLastCheck; }
++	static void		SetIPFilterFile(const CString &strURL, const CString &strETag, const CString &strDate);
++	static void		SetIPFilterChecked();
+ 	static const CString& GetMessageFilter()			{ return messageFilter; }
+ 	static const CString& GetCommentFilter()			{ return commentFilter; }
+ 	static void		SetCommentFilter(const CString &strFilter) { commentFilter = strFilter; }
+diff --git a/srchybrid/Resource.h b/srchybrid/Resource.h
+index aefaf28..1df6530 100644
+--- a/srchybrid/Resource.h
++++ b/srchybrid/Resource.h
+@@ -1308,6 +1308,13 @@
+ #define IDS_SEARCHKAD                   1375
+ #define IDS_DWL_IPFILTERFILE            1376
+ #define IDS_DWLIPFILTERFAILED           1377
++#define IDS_IPFILTER_CHECKING           1616
++#define IDS_IPFILTER_LOADING            1617
++#define IDS_IPFILTER_SLOW               1618
++#define IDS_IPFILTER_UPTODATE           1619
++#define IDS_IPFILTER_UPDATED            1620
++#define IDS_IPFILTER_TIMEOUT            1621
++#define IDS_IPFILTER_BUSY               1622
+ #define IDS_FINDBUDDY                   1378
+ #define IDS_ERR_IPFILTERZIPEXTR         1379
+ #define IDS_ERR_IPFILTERCONTENTERR      1380
+diff --git a/srchybrid/ServerConnect.cpp b/srchybrid/ServerConnect.cpp
+index c8e7ee4..8a4f37b 100644
+--- a/srchybrid/ServerConnect.cpp
++++ b/srchybrid/ServerConnect.cpp
+@@ -28,6 +28,7 @@
+ #include "ListenSocket.h"
+ #include "Packets.h"
+ #include "SharedFileList.h"
++#include "IPFilterUpdater.h"
+ #include "emuleDlg.h"
+ #include "SearchDlg.h"
+ #include "ServerWnd.h"
+@@ -68,6 +69,8 @@ void CServerConnect::TryAnotherConnectionRequest()
+ 
+ void CServerConnect::ConnectToAnyServer(INT_PTR startAt, bool prioSort, bool isAuto, bool bNoCrypt)
+ {
++	if (theApp.m_pIPFilterUpdater->RefuseWhileWaiting())
++		return;
+ 	StopConnectionTry();
+ 	Disconnect();
+ 	connecting = true;
+@@ -112,6 +115,8 @@ void CServerConnect::ConnectToAnyServer(INT_PTR startAt, bool prioSort, bool isA
+ 
+ void CServerConnect::ConnectToServer(CServer *server, bool multiconnect, bool bNoCrypt)
+ {
++	if (theApp.m_pIPFilterUpdater->RefuseWhileWaiting())
++		return;
+ 	if (!multiconnect) {
+ 		StopConnectionTry();
+ 		Disconnect();
+diff --git a/srchybrid/ServerList.cpp b/srchybrid/ServerList.cpp
+index db22540..47e6193 100644
+--- a/srchybrid/ServerList.cpp
++++ b/srchybrid/ServerList.cpp
+@@ -50,6 +50,7 @@ CServerList::CServerList()
+ 	, delservercount()
+ 	, m_nLastSaved(::GetTickCount())
+ 	, version()
++	, m_bLoaded()
+ {
+ }
+ 
+@@ -105,7 +106,14 @@ bool CServerList::Init()
+ 	// Load Met file
+ 	const CString &sConfDir(thePrefs.GetMuleDirectory(EMULE_CONFIGDIR));
+ 
++	// The start can wait for the IP filter before it gets here: the servers added in the meantime
++	// are put aside, and come back after those of the file
++	CTypedPtrList<CPtrList, CServer*> added;
++	added.AddTail(&list);
++	list.RemoveAll();
++
+ 	bool bRes = AddServerMetToList(sConfDir + SERVER_MET_FILENAME, false);
++	m_bLoaded = true;
+ 	if (thePrefs.GetAutoUpdateServerList()) {
+ 		bool bRes2 = AddServerMetToList(sConfDir + _T("server_met.download"), true);
+ 		if (!bRes && bRes2)
+@@ -115,6 +123,17 @@ bool CServerList::Init()
+ 	// insert static servers from text file
+ 	AddServersFromTextFile(sConfDir + _T("staticservers.dat"));
+ 
++	bool bAddedStatic = false;
++	while (!added.IsEmpty()) {
++		CServer *pServer = added.RemoveHead();
++		if (!theApp.emuledlg->serverwnd->serverlistctrl.AddServer(pServer))
++			delete pServer;
++		else if (pServer->IsStaticMember())
++			bAddedStatic = true;
++	}
++	if (bAddedStatic)
++		SaveStaticServers();
++
+ 	theApp.serverlist->GiveServersForTraceRoute();
+ 
+ 	return bRes;
+@@ -574,6 +593,8 @@ CServer* CServerList::GetServerByIPUDP(uint32 nIP, uint16 nUDPPort, bool bObfusc
+ 
+ bool CServerList::SaveServermetToFile()
+ {
++	if (!m_bLoaded)
++		return false;	// it would replace the servers of the file with none
+ 	if (thePrefs.GetLogFileSaving())
+ 		AddDebugLogLine(false, _T("Saving servers list file \"%s\""), SERVER_MET_FILENAME);
+ 	m_nLastSaved = ::GetTickCount();
+@@ -819,6 +840,8 @@ void CServerList::AddServersFromTextFile(const CString &strFilename) const
+ 
+ bool CServerList::SaveStaticServers()
+ {
++	if (!m_bLoaded)
++		return true;	// Init() does it
+ 	FILE *fpStaticServers = _tfsopen(thePrefs.GetMuleDirectory(EMULE_CONFIGDIR) + _T("staticservers.dat"), _T("wb"), _SH_DENYWR);
+ 	if (fpStaticServers == NULL) {
+ 		LogError(LOG_STATUSBAR, GetResString(IDS_ERROR_SSF));
+diff --git a/srchybrid/ServerList.h b/srchybrid/ServerList.h
+index 09c96d2..2deba5c 100644
+--- a/srchybrid/ServerList.h
++++ b/srchybrid/ServerList.h
+@@ -84,4 +84,5 @@ private:
+ 	UINT		delservercount;
+ 	DWORD		m_nLastSaved;
+ 	uint8		version;
++	bool		m_bLoaded;	// server.met has been read, the list may be saved over it
+ };
+\ No newline at end of file
+diff --git a/srchybrid/UserMsgs.h b/srchybrid/UserMsgs.h
+index c1c4547..9734109 100644
+--- a/srchybrid/UserMsgs.h
++++ b/srchybrid/UserMsgs.h
+@@ -53,4 +53,8 @@ enum EUserWndMessages
+ 
+ 	// Windows Firewall
+ 	, UM_FIREWALL_STATE //+31
++
++	// CIPFilterUpdater
++	, UM_IPFILTER_CHECKED //+32
++	, UM_IPFILTER_READ //+33
+ };
+\ No newline at end of file
+diff --git a/srchybrid/emule.rc b/srchybrid/emule.rc
+index f314530..223556a 100644
+--- a/srchybrid/emule.rc
++++ b/srchybrid/emule.rc
+@@ -3109,6 +3109,13 @@ STRINGTABLE
+ BEGIN
+     IDS_DWL_IPFILTERFILE    "Downloading IP filter file"
+     IDS_DWLIPFILTERFAILED   "IP filter download failed"
++    IDS_IPFILTER_CHECKING   "Checking for a new IP filter, the connection starts right after"
++    IDS_IPFILTER_LOADING    "Loading the IP filter, the connection starts right after"
++    IDS_IPFILTER_SLOW       "The IP filter is taking longer than expected, the connection starts as soon as it is ready"
++    IDS_IPFILTER_UPTODATE   "The IP filter is already up to date"
++    IDS_IPFILTER_UPDATED    "The IP filter has been updated"
++    IDS_IPFILTER_TIMEOUT    "No new IP filter within %u seconds: going on with the current one, the download continues"
++    IDS_IPFILTER_BUSY       "The IP filter is being loaded, please try again in a moment"
+     IDS_FINDBUDDY           "Find Buddy"
+     IDS_ERR_IPFILTERZIPEXTR "Failed to extract IP filter file from downloaded IP filter ZIP file ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/emule.vcxproj b/srchybrid/emule.vcxproj
+index d0c45db..b2f7fb6 100644
+--- a/srchybrid/emule.vcxproj
++++ b/srchybrid/emule.vcxproj
+@@ -237,6 +237,7 @@
+     <ClCompile Include="InputBox.cpp" />
+     <ClCompile Include="IPFilter.cpp" />
+     <ClCompile Include="IPFilterDlg.cpp" />
++    <ClCompile Include="IPFilterUpdater.cpp" />
+     <ClCompile Include="IrcChannelListCtrl.cpp" />
+     <ClCompile Include="IrcChannelTabCtrl.cpp" />
+     <ClCompile Include="IrcMain.cpp" />
+@@ -512,6 +513,7 @@
+     <ClInclude Include="InputBox.h" />
+     <ClInclude Include="IPFilter.h" />
+     <ClInclude Include="IPFilterDlg.h" />
++    <ClInclude Include="IPFilterUpdater.h" />
+     <ClInclude Include="IrcChannelListCtrl.h" />
+     <ClInclude Include="IrcChannelTabCtrl.h" />
+     <ClInclude Include="IrcMain.h" />
+diff --git a/srchybrid/lang/ar_AE.rc b/srchybrid/lang/ar_AE.rc
+index 8247010..634b2d6 100644
+--- a/srchybrid/lang/ar_AE.rc
++++ b/srchybrid/lang/ar_AE.rc
+@@ -1689,6 +1689,13 @@ BEGIN
+     IDS_SEARCHKAD           "ابحث كاد"
+     IDS_DWL_IPFILTERFILE    "تحميل فلتر الاي بي"
+     IDS_DWLIPFILTERFAILED   "تحميل فلتر الاي بي فشل"
++    IDS_IPFILTER_CHECKING   "جاري البحث عن فلتر اي بي جديد، سيبدأ الاتصال بعد ذلك مباشرة"
++    IDS_IPFILTER_LOADING    "جاري تحميل فلتر الاي بي، سيبدأ الاتصال بعد ذلك مباشرة"
++    IDS_IPFILTER_SLOW       "يستغرق فلتر الاي بي وقتا أطول من المتوقع، سيبدأ الاتصال حالما يصبح جاهزا"
++    IDS_IPFILTER_UPTODATE   "فلتر الاي بي محدث مسبقا"
++    IDS_IPFILTER_UPDATED    "تم تحديث فلتر الاي بي"
++    IDS_IPFILTER_TIMEOUT    "لم يصل فلتر اي بي جديد خلال %u ثانية: المتابعة بالفلتر الحالي ويستمر التنزيل"
++    IDS_IPFILTER_BUSY       "جاري تحميل فلتر الاي بي، يرجى المحاولة مرة أخرى بعد لحظات"
+     IDS_FINDBUDDY           "جد صديق"
+     IDS_ERR_IPFILTERZIPEXTR "فشل في فك الضغط عن الاي بي فلتر ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/bg_BG.rc b/srchybrid/lang/bg_BG.rc
+index fab4fc3..3c720cb 100644
+--- a/srchybrid/lang/bg_BG.rc
++++ b/srchybrid/lang/bg_BG.rc
+@@ -1690,6 +1690,13 @@ BEGIN
+     IDS_SEARCHKAD           "Търсене в Kad"
+     IDS_DWL_IPFILTERFILE    "Сваляне на IP филтър"
+     IDS_DWLIPFILTERFAILED   "Неуспешно сваляне на IP филтър"
++    IDS_IPFILTER_CHECKING   "Проверка за нов IP филтър, свързването започва веднага след това"
++    IDS_IPFILTER_LOADING    "Зареждане на IP филтъра, свързването започва веднага след това"
++    IDS_IPFILTER_SLOW       "IP филтърът отнема повече време от очакваното, свързването започва веднага щом е готов"
++    IDS_IPFILTER_UPTODATE   "IP филтърът вече е актуален"
++    IDS_IPFILTER_UPDATED    "IP филтърът е обновен"
++    IDS_IPFILTER_TIMEOUT    "Няма нов IP филтър до %u секунди: продължава се с текущия, свалянето продължава"
++    IDS_IPFILTER_BUSY       "IP филтърът се зарежда, опитайте отново след малко"
+     IDS_FINDBUDDY           "Намери приятел"
+     IDS_ERR_IPFILTERZIPEXTR "Грешка при извличане на IP филтъра от сваленият ZIP файл ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/ca_ES.rc b/srchybrid/lang/ca_ES.rc
+index d288afe..91545a7 100644
+--- a/srchybrid/lang/ca_ES.rc
++++ b/srchybrid/lang/ca_ES.rc
+@@ -1677,6 +1677,13 @@ BEGIN
+     IDS_SEARCHKAD           "Cerca Kad"
+     IDS_DWL_IPFILTERFILE    "Baixant fitxer de filtres d'IP"
+     IDS_DWLIPFILTERFAILED   "Ha fallat la descàrrega del fitxer de filtres d'IP"
++    IDS_IPFILTER_CHECKING   "S'està comprovant si hi ha un filtre d'IP nou, la connexió comença tot seguit"
++    IDS_IPFILTER_LOADING    "S'està carregant el filtre d'IP, la connexió comença tot seguit"
++    IDS_IPFILTER_SLOW       "El filtre d'IP triga més del previst, la connexió comença tan bon punt estigui llest"
++    IDS_IPFILTER_UPTODATE   "El filtre d'IP ja està actualitzat"
++    IDS_IPFILTER_UPDATED    "S'ha actualitzat el filtre d'IP"
++    IDS_IPFILTER_TIMEOUT    "Cap filtre d'IP nou en %u segons: es continua amb l'actual, la descàrrega segueix"
++    IDS_IPFILTER_BUSY       "S'està carregant el filtre d'IP, torneu-ho a provar d'aquí a un moment"
+     IDS_FINDBUDDY           "Cerc Amic"
+     IDS_ERR_IPFILTERZIPEXTR "Ha fallat l'extracció del fitxer de filtres d'IP procedent del fitxer ZIP que s'ha baixat ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/cz_CZ.rc b/srchybrid/lang/cz_CZ.rc
+index 698a01d..cf9d2f5 100644
+--- a/srchybrid/lang/cz_CZ.rc
++++ b/srchybrid/lang/cz_CZ.rc
+@@ -1678,6 +1678,13 @@ BEGIN
+     IDS_SEARCHKAD           "Hledat Kad"
+     IDS_DWL_IPFILTERFILE    "Stahování souboru IP filtru"
+     IDS_DWLIPFILTERFAILED   "download IP filtr selhal"
++    IDS_IPFILTER_CHECKING   "Zjišťuje se, zda je k dispozici nový IP filtr, připojení začne hned poté"
++    IDS_IPFILTER_LOADING    "Načítá se IP filtr, připojení začne hned poté"
++    IDS_IPFILTER_SLOW       "IP filtr trvá déle, než se čekalo, připojení začne, jakmile bude připraven"
++    IDS_IPFILTER_UPTODATE   "IP filtr je již aktuální"
++    IDS_IPFILTER_UPDATED    "IP filtr byl aktualizován"
++    IDS_IPFILTER_TIMEOUT    "Do %u sekund nepřišel nový IP filtr: pokračuje se se stávajícím, stahování pokračuje"
++    IDS_IPFILTER_BUSY       "IP filtr se načítá, zkuste to prosím za chvíli znovu"
+     IDS_FINDBUDDY           "Najít kámoše"
+     IDS_ERR_IPFILTERZIPEXTR "Nezdařilo se rozbalit soubor IP filtru ze staženého ZIP souboru ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/da_DK.rc b/srchybrid/lang/da_DK.rc
+index e1d20ad..8437247 100644
+--- a/srchybrid/lang/da_DK.rc
++++ b/srchybrid/lang/da_DK.rc
+@@ -1683,6 +1683,13 @@ BEGIN
+     IDS_SEARCHKAD           "Søg Kad"
+     IDS_DWL_IPFILTERFILE    "Downloader IP filter fil"
+     IDS_DWLIPFILTERFAILED   "IP filter download mislykkedes"
++    IDS_IPFILTER_CHECKING   "Søger efter et nyt IP-filter, forbindelsen starter lige efter"
++    IDS_IPFILTER_LOADING    "Indlæser IP-filteret, forbindelsen starter lige efter"
++    IDS_IPFILTER_SLOW       "IP-filteret tager længere tid end ventet, forbindelsen starter, så snart det er klar"
++    IDS_IPFILTER_UPTODATE   "IP-filteret er allerede opdateret"
++    IDS_IPFILTER_UPDATED    "IP-filteret er blevet opdateret"
++    IDS_IPFILTER_TIMEOUT    "Intet nyt IP-filter inden for %u sekunder: fortsætter med det nuværende, downloadet fortsætter"
++    IDS_IPFILTER_BUSY       "IP-filteret indlæses, prøv igen om et øjeblik"
+     IDS_FINDBUDDY           "Find Ven"
+     IDS_ERR_IPFILTERZIPEXTR "Mislykkedes at udtrække IP filter fil fra downloadede IP filter ZIP fil ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/de_DE.rc b/srchybrid/lang/de_DE.rc
+index d15740c..2213d2c 100644
+--- a/srchybrid/lang/de_DE.rc
++++ b/srchybrid/lang/de_DE.rc
+@@ -1665,6 +1665,13 @@ STRINGTABLE
+ BEGIN
+     IDS_DWL_IPFILTERFILE    "Lade IP-Filterdatei"
+     IDS_DWLIPFILTERFAILED   "Download des IP-Filters fehlgeschlagen"
++    IDS_IPFILTER_CHECKING   "Es wird nach einem neuen IP-Filter gesucht, die Verbindung startet gleich danach"
++    IDS_IPFILTER_LOADING    "Der IP-Filter wird geladen, die Verbindung startet gleich danach"
++    IDS_IPFILTER_SLOW       "Der IP-Filter braucht länger als erwartet, die Verbindung startet, sobald er bereit ist"
++    IDS_IPFILTER_UPTODATE   "Der IP-Filter ist bereits aktuell"
++    IDS_IPFILTER_UPDATED    "Der IP-Filter wurde aktualisiert"
++    IDS_IPFILTER_TIMEOUT    "Kein neuer IP-Filter innerhalb von %u Sekunden: weiter mit dem aktuellen, der Download läuft weiter"
++    IDS_IPFILTER_BUSY       "Der IP-Filter wird gerade geladen, bitte gleich noch einmal versuchen"
+     IDS_FINDBUDDY           "Suche Buddy"
+     IDS_ERR_IPFILTERZIPEXTR "Fehler beim Entpacken des IP-Filters auch der heruntergeladenen ZIP-Datei ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/el_GR.rc b/srchybrid/lang/el_GR.rc
+index 44db41b..21a40af 100644
+--- a/srchybrid/lang/el_GR.rc
++++ b/srchybrid/lang/el_GR.rc
+@@ -1642,6 +1642,13 @@ BEGIN
+     IDS_SEARCHKAD           "Αναζήτηση στο Kad"
+     IDS_DWL_IPFILTERFILE    "Λήψη φίλτρου IP"
+     IDS_DWLIPFILTERFAILED   "Η λήψη του φίλτρου IP απέτυχε"
++    IDS_IPFILTER_CHECKING   "Έλεγχος για νέο φίλτρο IP, η σύνδεση ξεκινά αμέσως μετά"
++    IDS_IPFILTER_LOADING    "Φόρτωση του φίλτρου IP, η σύνδεση ξεκινά αμέσως μετά"
++    IDS_IPFILTER_SLOW       "Το φίλτρο IP καθυστερεί περισσότερο από το αναμενόμενο, η σύνδεση ξεκινά μόλις είναι έτοιμο"
++    IDS_IPFILTER_UPTODATE   "Το φίλτρο IP είναι ήδη ενημερωμένο"
++    IDS_IPFILTER_UPDATED    "Το φίλτρο IP ενημερώθηκε"
++    IDS_IPFILTER_TIMEOUT    "Κανένα νέο φίλτρο IP μέσα σε %u δευτερόλεπτα: συνέχεια με το τρέχον, η λήψη συνεχίζεται"
++    IDS_IPFILTER_BUSY       "Το φίλτρο IP φορτώνεται, δοκιμάστε ξανά σε λίγο"
+     IDS_FINDBUDDY           "Αναζήτηση φίλου"
+     IDS_ERR_IPFILTERZIPEXTR "Αδυναμία εξαγωγής φίλτρου IP από το κατεβασμένο συμπιεσμένο φίλτρο IP ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR "Το κατεβασμένο φίλτρο IP ""%s"" είναι ένα συμπιεσμένο αρχείο μη αναμενόμενων περιεχομένων."
+diff --git a/srchybrid/lang/es_ES_T.rc b/srchybrid/lang/es_ES_T.rc
+index e86b583..ba4063b 100644
+--- a/srchybrid/lang/es_ES_T.rc
++++ b/srchybrid/lang/es_ES_T.rc
+@@ -1685,6 +1685,13 @@ BEGIN
+     IDS_SEARCHKAD           "Búsqueda Kad"
+     IDS_DWL_IPFILTERFILE    "Descargando archivo de filtros IP"
+     IDS_DWLIPFILTERFAILED   "Error al descargar filtros IP"
++    IDS_IPFILTER_CHECKING   "Comprobando si hay un filtro IP nuevo, la conexión empieza justo después"
++    IDS_IPFILTER_LOADING    "Cargando el filtro IP, la conexión empieza justo después"
++    IDS_IPFILTER_SLOW       "El filtro IP tarda más de lo previsto, la conexión empieza en cuanto esté listo"
++    IDS_IPFILTER_UPTODATE   "El filtro IP ya está actualizado"
++    IDS_IPFILTER_UPDATED    "El filtro IP se ha actualizado"
++    IDS_IPFILTER_TIMEOUT    "Ningún filtro IP nuevo en %u segundos: se sigue con el actual, la descarga continúa"
++    IDS_IPFILTER_BUSY       "Se está cargando el filtro IP, inténtalo de nuevo en un momento"
+     IDS_FINDBUDDY           "Encontrar Mediador"
+     IDS_ERR_IPFILTERZIPEXTR "Error al extraer el archivo de filtros IP del archivo ZIP descargado ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/fa_IR.rc b/srchybrid/lang/fa_IR.rc
+index ab0ce7f..d6343b3 100644
+--- a/srchybrid/lang/fa_IR.rc
++++ b/srchybrid/lang/fa_IR.rc
+@@ -1317,6 +1317,13 @@ STRINGTABLE
+ BEGIN
+     IDS_DWL_IPFILTERFILE    "در حال دانلود ليست آي پي هاي فيلتري"
+     IDS_DWLIPFILTERFAILED   "ناتواني از دانلود ليست آي پي هاي فيلتري"
++    IDS_IPFILTER_CHECKING   "در حال بررسی فیلتر IP جدید، اتصال بلافاصله پس از آن آغاز می شود"
++    IDS_IPFILTER_LOADING    "در حال بارگذاری فیلتر IP، اتصال بلافاصله پس از آن آغاز می شود"
++    IDS_IPFILTER_SLOW       "فیلتر IP بیش از حد انتظار طول کشیده است، اتصال به محض آماده شدن آن آغاز می شود"
++    IDS_IPFILTER_UPTODATE   "فیلتر IP از قبل به روز است"
++    IDS_IPFILTER_UPDATED    "فیلتر IP به روز شد"
++    IDS_IPFILTER_TIMEOUT    "تا %u ثانیه فیلتر IP جدیدی نرسید: ادامه با فیلتر فعلی، دانلود ادامه دارد"
++    IDS_IPFILTER_BUSY       "فیلتر IP در حال بارگذاری است، لطفا کمی بعد دوباره تلاش کنید"
+     IDS_FINDBUDDY           "دوست پيدا شد"
+     IDS_ERR_IPFILTERZIPEXTR "ناتواني از خروج اطلاعات آي پي فيلتر از فايل فشرده شده آي پي فيلتر ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/fi_FI.rc b/srchybrid/lang/fi_FI.rc
+index 14560aa..0f4bf2d 100644
+--- a/srchybrid/lang/fi_FI.rc
++++ b/srchybrid/lang/fi_FI.rc
+@@ -1318,6 +1318,13 @@ STRINGTABLE
+ BEGIN
+     IDS_DWL_IPFILTERFILE    "Lataan IP Filter -tiedostoa"
+     IDS_DWLIPFILTERFAILED   "IP Filter -tiedoston lataus epäonnistui"
++    IDS_IPFILTER_CHECKING   "Tarkistetaan, onko uutta IP-suodatinta, yhteys muodostetaan heti sen jälkeen"
++    IDS_IPFILTER_LOADING    "Ladataan IP-suodatinta, yhteys muodostetaan heti sen jälkeen"
++    IDS_IPFILTER_SLOW       "IP-suodatin vie odotettua kauemmin, yhteys muodostetaan heti kun se on valmis"
++    IDS_IPFILTER_UPTODATE   "IP-suodatin on jo ajan tasalla"
++    IDS_IPFILTER_UPDATED    "IP-suodatin on päivitetty"
++    IDS_IPFILTER_TIMEOUT    "Ei uutta IP-suodatinta %u sekunnissa: jatketaan nykyisellä, lataus jatkuu"
++    IDS_IPFILTER_BUSY       "IP-suodatinta ladataan, yritä hetken kuluttua uudelleen"
+     IDS_FINDBUDDY           "Etsi kaveri"
+     IDS_ERR_IPFILTERZIPEXTR "IP Filter -tiedoston purkaminen epäonnistui ladatusta IP Filter ZIP-tiedostosta ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/fr_FR.rc b/srchybrid/lang/fr_FR.rc
+index 7a401b6..39e2eeb 100644
+--- a/srchybrid/lang/fr_FR.rc
++++ b/srchybrid/lang/fr_FR.rc
+@@ -1676,6 +1676,13 @@ BEGIN
+     IDS_SEARCHKAD          "Recherche Kad"
+     IDS_DWL_IPFILTERFILE   "Téléchargement du fichier de filtres IP"
+     IDS_DWLIPFILTERFAILED  "Echec du téléchargement du fichier de filtres IP"
++    IDS_IPFILTER_CHECKING   "Recherche d'un nouveau filtre IP, la connexion démarre juste après"
++    IDS_IPFILTER_LOADING    "Chargement du filtre IP, la connexion démarre juste après"
++    IDS_IPFILTER_SLOW       "Le filtre IP prend plus de temps que prévu, la connexion démarre dès qu'il est prêt"
++    IDS_IPFILTER_UPTODATE   "Le filtre IP est déjà à jour"
++    IDS_IPFILTER_UPDATED    "Le filtre IP a été mis à jour"
++    IDS_IPFILTER_TIMEOUT    "Pas de nouveau filtre IP en %u secondes : on continue avec l'actuel, le téléchargement se poursuit"
++    IDS_IPFILTER_BUSY       "Le filtre IP est en cours de chargement, réessayez dans un instant"
+     IDS_FINDBUDDY          "Trouver un relai"
+     IDS_ERR_IPFILTERZIPEXTR "Echec d'extraction du fichier de filtres IP ""%s"".ZIP."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/gl_ES.rc b/srchybrid/lang/gl_ES.rc
+index 7549543..c916f6d 100644
+--- a/srchybrid/lang/gl_ES.rc
++++ b/srchybrid/lang/gl_ES.rc
+@@ -1685,6 +1685,13 @@ BEGIN
+     IDS_SEARCHKAD           "Procura Kad"
+     IDS_DWL_IPFILTERFILE    "Descargando arquivo de filtros IP"
+     IDS_DWLIPFILTERFAILED   "Erro ao descargar o arquivo de filtros IP"
++    IDS_IPFILTER_CHECKING   "Comprobando se hai un filtro IP novo, a conexión comeza xusto despois"
++    IDS_IPFILTER_LOADING    "Cargando o filtro IP, a conexión comeza xusto despois"
++    IDS_IPFILTER_SLOW       "O filtro IP tarda máis do previsto, a conexión comeza en canto estea listo"
++    IDS_IPFILTER_UPTODATE   "O filtro IP xa está actualizado"
++    IDS_IPFILTER_UPDATED    "O filtro IP actualizouse"
++    IDS_IPFILTER_TIMEOUT    "Ningún filtro IP novo en %u segundos: séguese co actual, a descarga continúa"
++    IDS_IPFILTER_BUSY       "Estase a cargar o filtro IP, téntao de novo nun momento"
+     IDS_FINDBUDDY           "Atopar amigo"
+     IDS_ERR_IPFILTERZIPEXTR "Erro ao extraer o arquivo de filtros IP do arquivo ZIP de filtros IP ""%s"" descargado."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/he_IL.rc b/srchybrid/lang/he_IL.rc
+index dfbdf39..d1c8925 100644
+--- a/srchybrid/lang/he_IL.rc
++++ b/srchybrid/lang/he_IL.rc
+@@ -1674,6 +1674,13 @@ BEGIN
+     IDS_SEARCHKAD           "חפש בקדמליה"
+     IDS_DWL_IPFILTERFILE    "מוריד קובץ מסנני איי פי"
+     IDS_DWLIPFILTERFAILED   "הורדת מסנני איי פי נכשלה"
++    IDS_IPFILTER_CHECKING   "בודק אם יש מסנן איי פי חדש, החיבור יתחיל מיד לאחר מכן"
++    IDS_IPFILTER_LOADING    "טוען את מסנן האיי פי, החיבור יתחיל מיד לאחר מכן"
++    IDS_IPFILTER_SLOW       "מסנן האיי פי לוקח יותר זמן מהצפוי, החיבור יתחיל ברגע שיהיה מוכן"
++    IDS_IPFILTER_UPTODATE   "מסנן האיי פי כבר מעודכן"
++    IDS_IPFILTER_UPDATED    "מסנן האיי פי עודכן"
++    IDS_IPFILTER_TIMEOUT    "לא התקבל מסנן איי פי חדש תוך %u שניות: ממשיכים עם הנוכחי, ההורדה נמשכת"
++    IDS_IPFILTER_BUSY       "מסנן האיי פי נטען כעת, נסה שוב בעוד רגע"
+     IDS_FINDBUDDY           "חפש חבר"
+     IDS_ERR_IPFILTERZIPEXTR "נכשל בהרחבת קובץ מסנני איי פי מהורדת קובץ zip ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/hu_HU.rc b/srchybrid/lang/hu_HU.rc
+index ab9fc19..34f0725 100644
+--- a/srchybrid/lang/hu_HU.rc
++++ b/srchybrid/lang/hu_HU.rc
+@@ -1682,6 +1682,13 @@ BEGIN
+     IDS_SEARCHKAD           "Kad kersés"
+     IDS_DWL_IPFILTERFILE    "IP szűrő fájl letöltése"
+     IDS_DWLIPFILTERFAILED   "IP szűrő letöltése sikertelen"
++    IDS_IPFILTER_CHECKING   "Új IP-szűrő keresése, a kapcsolódás közvetlenül utána indul"
++    IDS_IPFILTER_LOADING    "Az IP-szűrő betöltése, a kapcsolódás közvetlenül utána indul"
++    IDS_IPFILTER_SLOW       "Az IP-szűrő a vártnál tovább tart, a kapcsolódás indul, amint elkészült"
++    IDS_IPFILTER_UPTODATE   "Az IP-szűrő már naprakész"
++    IDS_IPFILTER_UPDATED    "Az IP-szűrő frissítve"
++    IDS_IPFILTER_TIMEOUT    "Nincs új IP-szűrő %u másodpercen belül: folytatás a jelenlegivel, a letöltés tovább tart"
++    IDS_IPFILTER_BUSY       "Az IP-szűrő betöltése folyamatban, próbáld újra egy pillanat múlva"
+     IDS_FINDBUDDY           "Pajtás keresése"
+     IDS_ERR_IPFILTERZIPEXTR "Nem tudtam kinyerni az IP szűrőt a letöltött IP szűrő ZIP fájlból ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/it_IT.rc b/srchybrid/lang/it_IT.rc
+index 53a2cae..342a17e 100644
+--- a/srchybrid/lang/it_IT.rc
++++ b/srchybrid/lang/it_IT.rc
+@@ -1340,6 +1340,13 @@ STRINGTABLE
+ BEGIN
+     IDS_DWL_IPFILTERFILE    "Filtri IP: file in scaricamento"
+     IDS_DWLIPFILTERFAILED   "Filtri IP: scaricamento fallito"
++    IDS_IPFILTER_CHECKING   "Controllo del filtro IP in corso, la connessione parte subito dopo"
++    IDS_IPFILTER_LOADING    "Caricamento del filtro IP in corso, la connessione parte subito dopo"
++    IDS_IPFILTER_SLOW       "Il filtro IP richiede più tempo del previsto, la connessione parte appena è pronto"
++    IDS_IPFILTER_UPTODATE   "Il filtro IP è già aggiornato"
++    IDS_IPFILTER_UPDATED    "Il filtro IP è stato aggiornato"
++    IDS_IPFILTER_TIMEOUT    "Nessun nuovo filtro IP entro %u secondi: si prosegue con quello attuale, lo scaricamento continua"
++    IDS_IPFILTER_BUSY       "Il filtro IP è in fase di caricamento, riprovare tra poco"
+     IDS_FINDBUDDY           "Trova compagno"
+     IDS_ERR_IPFILTERZIPEXTR "Si è verificato un errore nell'estrarre il file dei filtri IP dal file zip ""%s"" scaricato."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/jp_JP.rc b/srchybrid/lang/jp_JP.rc
+index 8b0e247..4e95976 100644
+--- a/srchybrid/lang/jp_JP.rc
++++ b/srchybrid/lang/jp_JP.rc
+@@ -1688,6 +1688,13 @@ BEGIN
+     IDS_SEARCHKAD           "Kad検索"
+     IDS_DWL_IPFILTERFILE    "IPフィルタファイルをダウンロードしています"
+     IDS_DWLIPFILTERFAILED   "IPフィルタのダウンロードに失敗しました"
++    IDS_IPFILTER_CHECKING   "新しいIPフィルタを確認しています。完了後すぐに接続を開始します"
++    IDS_IPFILTER_LOADING    "IPフィルタを読み込んでいます。完了後すぐに接続を開始します"
++    IDS_IPFILTER_SLOW       "IPフィルタに予想より時間がかかっています。準備ができ次第、接続を開始します"
++    IDS_IPFILTER_UPTODATE   "IPフィルタは既に最新です"
++    IDS_IPFILTER_UPDATED    "IPフィルタを更新しました"
++    IDS_IPFILTER_TIMEOUT    "%u 秒以内に新しいIPフィルタを取得できませんでした。現在のフィルタで続行し、ダウンロードは継続します"
++    IDS_IPFILTER_BUSY       "IPフィルタを読み込み中です。しばらくしてからもう一度お試しください"
+     IDS_FINDBUDDY           "友達を検索"
+     IDS_ERR_IPFILTERZIPEXTR "ダウンロードしたIPフィルタのZIP圧縮ファイル""%s""からIPフィルタを抽出できませんでした。"
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/ko_KR.rc b/srchybrid/lang/ko_KR.rc
+index e392b1b..0bb643b 100644
+--- a/srchybrid/lang/ko_KR.rc
++++ b/srchybrid/lang/ko_KR.rc
+@@ -1315,6 +1315,13 @@ STRINGTABLE
+ BEGIN
+     IDS_DWL_IPFILTERFILE    "IP 필터 파일 다운로드"
+     IDS_DWLIPFILTERFAILED   "IP 필터 다운로드 실패"
++    IDS_IPFILTER_CHECKING   "새 IP 필터를 확인하는 중입니다. 확인 후 바로 접속합니다"
++    IDS_IPFILTER_LOADING    "IP 필터를 불러오는 중입니다. 완료 후 바로 접속합니다"
++    IDS_IPFILTER_SLOW       "IP 필터에 예상보다 시간이 더 걸리고 있습니다. 준비되는 대로 접속합니다"
++    IDS_IPFILTER_UPTODATE   "IP 필터가 이미 최신 상태입니다"
++    IDS_IPFILTER_UPDATED    "IP 필터를 업데이트했습니다"
++    IDS_IPFILTER_TIMEOUT    "%u초 안에 새 IP 필터를 받지 못했습니다. 현재 필터로 계속하며 다운로드는 계속됩니다"
++    IDS_IPFILTER_BUSY       "IP 필터를 불러오는 중입니다. 잠시 후 다시 시도하십시오"
+     IDS_FINDBUDDY           "친구 찾기"
+     IDS_ERR_IPFILTERZIPEXTR "다운로드 된 ""%s"" IP 필터 ZIP 파일로부터 IP 필터 파일 추출 실패"
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/nb_NO.rc b/srchybrid/lang/nb_NO.rc
+index 93efcf2..2b5c11a 100644
+--- a/srchybrid/lang/nb_NO.rc
++++ b/srchybrid/lang/nb_NO.rc
+@@ -1677,6 +1677,13 @@ BEGIN
+     IDS_SEARCHKAD           "Søk Kad"
+     IDS_DWL_IPFILTERFILE    "Laster ned IP filter fil"
+     IDS_DWLIPFILTERFAILED   "IP filter nedlatning mislykkedes"
++    IDS_IPFILTER_CHECKING   "Ser etter et nytt IP-filter, tilkoblingen starter rett etterpå"
++    IDS_IPFILTER_LOADING    "Leser inn IP-filteret, tilkoblingen starter rett etterpå"
++    IDS_IPFILTER_SLOW       "IP-filteret tar lengre tid enn ventet, tilkoblingen starter så snart det er klart"
++    IDS_IPFILTER_UPTODATE   "IP-filteret er allerede oppdatert"
++    IDS_IPFILTER_UPDATED    "IP-filteret er oppdatert"
++    IDS_IPFILTER_TIMEOUT    "Ikke noe nytt IP-filter innen %u sekunder: fortsetter med det nåværende, nedlastingen fortsetter"
++    IDS_IPFILTER_BUSY       "IP-filteret leses inn, prøv igjen om et øyeblikk"
+     IDS_FINDBUDDY           "Finn Venn"
+     IDS_ERR_IPFILTERZIPEXTR "Mislykkedes å lese ut IP filter fil fra nedlastede IP filter ZIP fil ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/nl_NL.rc b/srchybrid/lang/nl_NL.rc
+index 57bca28..c4a9606 100644
+--- a/srchybrid/lang/nl_NL.rc
++++ b/srchybrid/lang/nl_NL.rc
+@@ -1679,6 +1679,13 @@ BEGIN
+     IDS_SEARCHKAD           "Zoeken in Kad"
+     IDS_DWL_IPFILTERFILE    "IP-filterbestand downloaden..."
+     IDS_DWLIPFILTERFAILED   "IP-filterdownload mislukt"
++    IDS_IPFILTER_CHECKING   "Er wordt gezocht naar een nieuw IP-filter, de verbinding start direct daarna"
++    IDS_IPFILTER_LOADING    "Het IP-filter wordt geladen, de verbinding start direct daarna"
++    IDS_IPFILTER_SLOW       "Het IP-filter duurt langer dan verwacht, de verbinding start zodra het klaar is"
++    IDS_IPFILTER_UPTODATE   "Het IP-filter is al bijgewerkt"
++    IDS_IPFILTER_UPDATED    "Het IP-filter is bijgewerkt"
++    IDS_IPFILTER_TIMEOUT    "Geen nieuw IP-filter binnen %u seconden: verder met het huidige, het downloaden gaat door"
++    IDS_IPFILTER_BUSY       "Het IP-filter wordt geladen, probeer het zo dadelijk opnieuw"
+     IDS_FINDBUDDY           "Zoeken naar een vriend"
+     IDS_ERR_IPFILTERZIPEXTR "IP-filteruitpakking van gedownload ZIP-bestand ""%s"" mislukt."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/nn_NO.rc b/srchybrid/lang/nn_NO.rc
+index d6d1901..70e88ac 100644
+--- a/srchybrid/lang/nn_NO.rc
++++ b/srchybrid/lang/nn_NO.rc
+@@ -1641,6 +1641,13 @@ BEGIN
+     IDS_SEARCHKAD           "Søk Kad"
+     IDS_DWL_IPFILTERFILE    "Lastar ned IP-filterfil"
+     IDS_DWLIPFILTERFAILED   "IP-filter nedlasting var mislukka"
++    IDS_IPFILTER_CHECKING   "Ser etter eit nytt IP-filter, tilkoplinga startar rett etterpå"
++    IDS_IPFILTER_LOADING    "Les inn IP-filteret, tilkoplinga startar rett etterpå"
++    IDS_IPFILTER_SLOW       "IP-filteret tek lengre tid enn venta, tilkoplinga startar så snart det er klart"
++    IDS_IPFILTER_UPTODATE   "IP-filteret er alt oppdatert"
++    IDS_IPFILTER_UPDATED    "IP-filteret er oppdatert"
++    IDS_IPFILTER_TIMEOUT    "Ikkje noko nytt IP-filter innan %u sekund: held fram med det noverande, nedlastinga held fram"
++    IDS_IPFILTER_BUSY       "IP-filteret blir lese inn, prøv igjen om ei lita stund"
+     IDS_FINDBUDDY           "Finn ven"
+     IDS_ERR_IPFILTERZIPEXTR "Klarte ikkje å lese ut IP-filterfil frå nedlasta IP-filter (ZIP) ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR "Nedlasta IP-filterfil ""%s"" er ei zipfil med uventa innhald."
+diff --git a/srchybrid/lang/pl_PL.rc b/srchybrid/lang/pl_PL.rc
+index e44791a..71c2fc1 100644
+--- a/srchybrid/lang/pl_PL.rc
++++ b/srchybrid/lang/pl_PL.rc
+@@ -1321,6 +1321,13 @@ STRINGTABLE
+ BEGIN
+     IDS_DWL_IPFILTERFILE    "Pobieranie pliku IPfilter"
+     IDS_DWLIPFILTERFAILED   "Pobieranie IPfilter nie powiodło się"
++    IDS_IPFILTER_CHECKING   "Sprawdzanie, czy jest nowy filtr IP, połączenie rozpocznie się zaraz potem"
++    IDS_IPFILTER_LOADING    "Wczytywanie filtra IP, połączenie rozpocznie się zaraz potem"
++    IDS_IPFILTER_SLOW       "Filtr IP zajmuje więcej czasu niż oczekiwano, połączenie rozpocznie się, gdy będzie gotowy"
++    IDS_IPFILTER_UPTODATE   "Filtr IP jest już aktualny"
++    IDS_IPFILTER_UPDATED    "Filtr IP został zaktualizowany"
++    IDS_IPFILTER_TIMEOUT    "Brak nowego filtra IP w ciągu %u sekund: praca z obecnym, pobieranie trwa dalej"
++    IDS_IPFILTER_BUSY       "Trwa wczytywanie filtra IP, spróbuj ponownie za chwilę"
+     IDS_FINDBUDDY           "Znajdź kolesia"
+     IDS_ERR_IPFILTERZIPEXTR "Nie udało się rozpakować pliku IPfilter z pobranego archiwum ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/pt_BR.rc b/srchybrid/lang/pt_BR.rc
+index 547ea96..ffe74f5 100644
+--- a/srchybrid/lang/pt_BR.rc
++++ b/srchybrid/lang/pt_BR.rc
+@@ -1669,6 +1669,13 @@ STRINGTABLE
+ BEGIN
+     IDS_DWL_IPFILTERFILE    "Baixando arquivo de filtro de IP"
+     IDS_DWLIPFILTERFAILED   "Falha ao baixar arquivo de filtro de IP"
++    IDS_IPFILTER_CHECKING   "Verificando se há um novo filtro de IP, a conexão começa logo depois"
++    IDS_IPFILTER_LOADING    "Carregando o filtro de IP, a conexão começa logo depois"
++    IDS_IPFILTER_SLOW       "O filtro de IP está demorando mais que o previsto, a conexão começa assim que estiver pronto"
++    IDS_IPFILTER_UPTODATE   "O filtro de IP já está atualizado"
++    IDS_IPFILTER_UPDATED    "O filtro de IP foi atualizado"
++    IDS_IPFILTER_TIMEOUT    "Nenhum filtro de IP novo em %u segundos: continuando com o atual, o download prossegue"
++    IDS_IPFILTER_BUSY       "O filtro de IP está sendo carregado, tente novamente em instantes"
+     IDS_FINDBUDDY           "Encontrar amigo"
+     IDS_ERR_IPFILTERZIPEXTR "Falha na extração do arquivo de filtro de IP a partir do arquivo ZIP ""%s"" baixado."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/pt_PT.rc b/srchybrid/lang/pt_PT.rc
+index c05eba0..16f3978 100644
+--- a/srchybrid/lang/pt_PT.rc
++++ b/srchybrid/lang/pt_PT.rc
+@@ -1682,6 +1682,13 @@ BEGIN
+     IDS_SEARCHKAD           "Pesquisar a Kad"
+     IDS_DWL_IPFILTERFILE    "A descarregar o ficheiro de filtro de IP"
+     IDS_DWLIPFILTERFAILED   "Falhou o download do filtro de IP"
++    IDS_IPFILTER_CHECKING   "A verificar se há um novo filtro de IP, a ligação começa logo a seguir"
++    IDS_IPFILTER_LOADING    "A carregar o filtro de IP, a ligação começa logo a seguir"
++    IDS_IPFILTER_SLOW       "O filtro de IP está a demorar mais do que o previsto, a ligação começa assim que estiver pronto"
++    IDS_IPFILTER_UPTODATE   "O filtro de IP já está actualizado"
++    IDS_IPFILTER_UPDATED    "O filtro de IP foi actualizado"
++    IDS_IPFILTER_TIMEOUT    "Nenhum filtro de IP novo em %u segundos: continua-se com o actual, o download prossegue"
++    IDS_IPFILTER_BUSY       "O filtro de IP está a ser carregado, tente novamente dentro de momentos"
+     IDS_FINDBUDDY           "Encontrar Amigo"
+     IDS_ERR_IPFILTERZIPEXTR "Falhou a extracção do ficheiro de filtro de IP a partir do ficheiro ZIP de IP ""%s"" descarregado."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/ro_RO.rc b/srchybrid/lang/ro_RO.rc
+index 0f85eae..ee0aef7 100644
+--- a/srchybrid/lang/ro_RO.rc
++++ b/srchybrid/lang/ro_RO.rc
+@@ -1685,6 +1685,13 @@ BEGIN
+     IDS_SEARCHKAD           "Caută Kad"
+     IDS_DWL_IPFILTERFILE    "Descarc fişier filtre IP"
+     IDS_DWLIPFILTERFAILED   "Descărcare eşuată filtre IP"
++    IDS_IPFILTER_CHECKING   "Verific dacă există un filtru IP nou, conectarea începe imediat după"
++    IDS_IPFILTER_LOADING    "Încarc filtrul IP, conectarea începe imediat după"
++    IDS_IPFILTER_SLOW       "Filtrul IP durează mai mult decât era de aşteptat, conectarea începe imediat ce este gata"
++    IDS_IPFILTER_UPTODATE   "Filtrul IP este deja actualizat"
++    IDS_IPFILTER_UPDATED    "Filtrul IP a fost actualizat"
++    IDS_IPFILTER_TIMEOUT    "Niciun filtru IP nou în %u secunde: se continuă cu cel actual, descărcarea continuă"
++    IDS_IPFILTER_BUSY       "Filtrul IP se încarcă, încercaţi din nou peste câteva momente"
+     IDS_FINDBUDDY           "Găseşte partener"
+     IDS_ERR_IPFILTERZIPEXTR "Nu pot extrage fişierul cu filtre IP din ZIP-ul descărcat: ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/ru_RU.rc b/srchybrid/lang/ru_RU.rc
+index e5f4bb5..c58220a 100644
+--- a/srchybrid/lang/ru_RU.rc
++++ b/srchybrid/lang/ru_RU.rc
+@@ -1340,6 +1340,13 @@ STRINGTABLE
+ BEGIN
+     IDS_DWL_IPFILTERFILE    "Загрузка IP фильтра"
+     IDS_DWLIPFILTERFAILED   "Не удалось загрузить IP фильтр"
++    IDS_IPFILTER_CHECKING   "Проверка наличия нового IP фильтра, соединение начнётся сразу после неё"
++    IDS_IPFILTER_LOADING    "Загрузка IP фильтра, соединение начнётся сразу после неё"
++    IDS_IPFILTER_SLOW       "IP фильтр занимает больше времени, чем ожидалось, соединение начнётся, как только он будет готов"
++    IDS_IPFILTER_UPTODATE   "IP фильтр уже обновлён"
++    IDS_IPFILTER_UPDATED    "IP фильтр обновлён"
++    IDS_IPFILTER_TIMEOUT    "Новый IP фильтр не получен за %u секунд: работа продолжается с текущим, загрузка продолжается"
++    IDS_IPFILTER_BUSY       "IP фильтр загружается, повторите попытку чуть позже"
+     IDS_FINDBUDDY           "Найти приятеля"
+     IDS_ERR_IPFILTERZIPEXTR "Не удалось извлечь файл IP фильтра из загруженного ZIP файла ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/sv_SE.rc b/srchybrid/lang/sv_SE.rc
+index 73c91ef..4652750 100644
+--- a/srchybrid/lang/sv_SE.rc
++++ b/srchybrid/lang/sv_SE.rc
+@@ -1676,6 +1676,13 @@ BEGIN
+     IDS_SEARCHKAD           "Sök Kad"
+     IDS_DWL_IPFILTERFILE    "Laddar hem IP-filter fil"
+     IDS_DWLIPFILTERFAILED   "Nedladdningen av IP-filter misslyckades"
++    IDS_IPFILTER_CHECKING   "Söker efter ett nytt IP-filter, anslutningen startar direkt efteråt"
++    IDS_IPFILTER_LOADING    "Läser in IP-filtret, anslutningen startar direkt efteråt"
++    IDS_IPFILTER_SLOW       "IP-filtret tar längre tid än väntat, anslutningen startar så snart det är klart"
++    IDS_IPFILTER_UPTODATE   "IP-filtret är redan uppdaterat"
++    IDS_IPFILTER_UPDATED    "IP-filtret har uppdaterats"
++    IDS_IPFILTER_TIMEOUT    "Inget nytt IP-filter inom %u sekunder: fortsätter med det nuvarande, nedladdningen fortsätter"
++    IDS_IPFILTER_BUSY       "IP-filtret läses in, försök igen om en stund"
+     IDS_FINDBUDDY           "Hitta kompis"
+     IDS_ERR_IPFILTERZIPEXTR "Misslyckades att extrahera IP-filter filen från nedladdad ZIP-fil ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/tr_TR.rc b/srchybrid/lang/tr_TR.rc
+index 2f9c448..066d2cd 100644
+--- a/srchybrid/lang/tr_TR.rc
++++ b/srchybrid/lang/tr_TR.rc
+@@ -1691,6 +1691,13 @@ BEGIN
+     IDS_SEARCHKAD           "Kad Arama"
+     IDS_DWL_IPFILTERFILE    "IP Süzgeç dosyası indiriliyor"
+     IDS_DWLIPFILTERFAILED   "IP Süzgeci İndirme Başarısız!"
++    IDS_IPFILTER_CHECKING   "Yeni IP süzgeci denetleniyor, bağlantı hemen ardından başlayacak"
++    IDS_IPFILTER_LOADING    "IP süzgeci yükleniyor, bağlantı hemen ardından başlayacak"
++    IDS_IPFILTER_SLOW       "IP süzgeci beklenenden uzun sürüyor, hazır olur olmaz bağlantı başlayacak"
++    IDS_IPFILTER_UPTODATE   "IP süzgeci zaten güncel"
++    IDS_IPFILTER_UPDATED    "IP süzgeci güncellendi"
++    IDS_IPFILTER_TIMEOUT    "%u saniye içinde yeni IP süzgeci alınamadı: geçerli süzgeçle devam ediliyor, indirme sürüyor"
++    IDS_IPFILTER_BUSY       "IP süzgeci yükleniyor, lütfen biraz sonra yeniden deneyin"
+     IDS_FINDBUDDY           "Arkadaş Bulma"
+     IDS_ERR_IPFILTERZIPEXTR "IP Süzgeç dosyasının indirilen IP Süzgeç ZIP dosyasından ""%s"" çıkartılması başarısız!"
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/ua_UA.rc b/srchybrid/lang/ua_UA.rc
+index ade7181..370dabc 100644
+--- a/srchybrid/lang/ua_UA.rc
++++ b/srchybrid/lang/ua_UA.rc
+@@ -1708,6 +1708,13 @@ BEGIN
+     IDS_SEARCHKAD           "Пошук у Kad"
+     IDS_DWL_IPFILTERFILE    "Завантаження IP фільтра"
+     IDS_DWLIPFILTERFAILED   "Помилка при завантаженні IP фільтра"
++    IDS_IPFILTER_CHECKING   "Перевірка наявності нового IP фільтра, з'єднання почнеться одразу після неї"
++    IDS_IPFILTER_LOADING    "Завантаження IP фільтра, з'єднання почнеться одразу після нього"
++    IDS_IPFILTER_SLOW       "IP фільтр потребує більше часу, ніж очікувалося, з'єднання почнеться, щойно він буде готовий"
++    IDS_IPFILTER_UPTODATE   "IP фільтр уже оновлено"
++    IDS_IPFILTER_UPDATED    "IP фільтр оновлено"
++    IDS_IPFILTER_TIMEOUT    "Новий IP фільтр не отримано за %u секунд: робота триває з поточним, завантаження продовжується"
++    IDS_IPFILTER_BUSY       "IP фільтр завантажується, спробуйте ще раз трохи згодом"
+     IDS_FINDBUDDY           "Знайти приятеля"
+     IDS_ERR_IPFILTERZIPEXTR "Неможливо видобути IP фільтра із завантаженого ZIP файла ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/vi_VN.rc b/srchybrid/lang/vi_VN.rc
+index cdf7935..033a7de 100644
+--- a/srchybrid/lang/vi_VN.rc
++++ b/srchybrid/lang/vi_VN.rc
+@@ -1709,6 +1709,13 @@ BEGIN
+     IDS_SEARCHKAD           "Tìm kiếm Kad"
+     IDS_DWL_IPFILTERFILE    "Đang tải xuống tập tin bộ lọc IP"
+     IDS_DWLIPFILTERFAILED   "Không thể tải xuống tập tin chứa bộ lọc IP"
++    IDS_IPFILTER_CHECKING   "Đang kiểm tra bộ lọc IP mới, kết nối sẽ bắt đầu ngay sau đó"
++    IDS_IPFILTER_LOADING    "Đang nạp bộ lọc IP, kết nối sẽ bắt đầu ngay sau đó"
++    IDS_IPFILTER_SLOW       "Bộ lọc IP mất nhiều thời gian hơn dự kiến, kết nối sẽ bắt đầu ngay khi sẵn sàng"
++    IDS_IPFILTER_UPTODATE   "Bộ lọc IP đã là mới nhất"
++    IDS_IPFILTER_UPDATED    "Đã cập nhật bộ lọc IP"
++    IDS_IPFILTER_TIMEOUT    "Không có bộ lọc IP mới trong %u giây: tiếp tục với bộ lọc hiện tại, việc tải xuống vẫn tiếp diễn"
++    IDS_IPFILTER_BUSY       "Đang nạp bộ lọc IP, vui lòng thử lại sau giây lát"
+     IDS_FINDBUDDY           "Tìm Bạn bè"
+     IDS_ERR_IPFILTERZIPEXTR "Không thể trích xuất tập tin bộ lọc IP từ tập tin bộ lọc IP nén tải xuống, tập tin ""%s""."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/zh_CN.rc b/srchybrid/lang/zh_CN.rc
+index 5070336..fb863e6 100644
+--- a/srchybrid/lang/zh_CN.rc
++++ b/srchybrid/lang/zh_CN.rc
+@@ -1319,6 +1319,13 @@ STRINGTABLE
+ BEGIN
+     IDS_DWL_IPFILTERFILE    "正在下载 IP 过滤规则文件"
+     IDS_DWLIPFILTERFAILED   "IP 过滤规则文件下载失败"
++    IDS_IPFILTER_CHECKING   "正在检查新的 IP 过滤规则，完成后立即开始连接"
++    IDS_IPFILTER_LOADING    "正在加载 IP 过滤规则，完成后立即开始连接"
++    IDS_IPFILTER_SLOW       "IP 过滤规则所需时间超出预期，准备就绪后立即开始连接"
++    IDS_IPFILTER_UPTODATE   "IP 过滤规则已是最新"
++    IDS_IPFILTER_UPDATED    "IP 过滤规则已更新"
++    IDS_IPFILTER_TIMEOUT    "%u 秒内未取得新的 IP 过滤规则：继续使用当前规则，下载仍在继续"
++    IDS_IPFILTER_BUSY       "正在加载 IP 过滤规则，请稍后再试"
+     IDS_FINDBUDDY           "查找 Buddy"
+     IDS_ERR_IPFILTERZIPEXTR "从已下载的 IP 过滤规则 Zip 文件 ""%s"" 中解压 IP 过滤规则文件失败."
+     IDS_ERR_IPFILTERCONTENTERR
+diff --git a/srchybrid/lang/zh_TW.rc b/srchybrid/lang/zh_TW.rc
+index 63906e2..c3ef3aa 100644
+--- a/srchybrid/lang/zh_TW.rc
++++ b/srchybrid/lang/zh_TW.rc
+@@ -1660,6 +1660,13 @@ BEGIN
+     IDS_SEARCHKAD           "搜尋 Kad"
+     IDS_DWL_IPFILTERFILE    "IP 過濾檔案下載中"
+     IDS_DWLIPFILTERFAILED   "IP 過濾檔案下載失敗"
++    IDS_IPFILTER_CHECKING   "正在檢查新的 IP 過濾檔案，完成後立即開始連線"
++    IDS_IPFILTER_LOADING    "正在載入 IP 過濾檔案，完成後立即開始連線"
++    IDS_IPFILTER_SLOW       "IP 過濾檔案所需時間超出預期，準備就緒後立即開始連線"
++    IDS_IPFILTER_UPTODATE   "IP 過濾檔案已是最新"
++    IDS_IPFILTER_UPDATED    "IP 過濾檔案已更新"
++    IDS_IPFILTER_TIMEOUT    "%u 秒內未取得新的 IP 過濾檔案：繼續使用目前的檔案，下載仍在進行"
++    IDS_IPFILTER_BUSY       "正在載入 IP 過濾檔案，請稍後再試"
+     IDS_FINDBUDDY           "尋找夥伴"
+     IDS_ERR_IPFILTERZIPEXTR "從已經下載的 IP 過濾 ZIP 檔案 ""%s"" 解開 IP 過濾檔案失敗."
+     IDS_ERR_IPFILTERCONTENTERR
